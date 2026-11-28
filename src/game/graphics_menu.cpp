@@ -1,11 +1,13 @@
 #include "graphics_menu.h"
 #include "input_system.h"
+#include "controller_icons.h"
 #include "native_menu_state.h"
 #include <imgui.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "app/app.h"
@@ -25,6 +27,11 @@ extern bool invertMouseY;
 bool s_invert_y = false;
 
 namespace {
+
+const char* ViewControlsPrompt() {
+    if (input::DesktopUsesKeyboardPrompts()) return "(Enter) View";
+    return controller_icons::ShowingPlayStation() ? "\x01 View" : "(A) View";
+}
 
 struct ResPreset {
     uint32_t width;
@@ -132,6 +139,15 @@ static std::chrono::steady_clock::time_point s_confirm_deadline;
 // Physical gamepad edge detection
 static input::Pad s_prev_pad = {};
 static native_menu::ActionReleaseGuard s_action_release;
+static std::mutex s_sound_mutex;
+static std::vector<int> s_pending_sounds;
+
+void QueueMenuSound(MenuSound sound) {
+    std::lock_guard lock(s_sound_mutex);
+    if (s_pending_sounds.size() < 8) {
+        s_pending_sounds.push_back(static_cast<int>(sound));
+    }
+}
 
 enum class GameMenuState { None, AudioVideoMenu, CameraMenu, ControlsMenu, KeyboardMouseMenu, OptionsMenu, MainMenu };
 
@@ -249,7 +265,7 @@ void RevertSettings() {
     SyncPendingWithActive();
 }
 
-void AdjustVideoSlot(int slot, int direction) {
+bool AdjustVideoSlot(int slot, int direction) {
     s_display_apply_failed = false;
     switch (slot) {
         case 4: {  // Resolution
@@ -257,40 +273,39 @@ void AdjustVideoSlot(int slot, int direction) {
             if (s_pending_preset < 0) s_pending_preset = 0;
             s_pending_preset = (s_pending_preset + direction + num) % num;
             SetPendingResolution({kPresets[s_pending_preset].width, kPresets[s_pending_preset].height});
-            break;
+            return true;
         }
         case 5: {  // Window Mode
             int mode = int(s_pending_mode);
             mode = (mode + direction + 3) % 3;
             s_pending_mode = app::DisplayMode(mode);
-            break;
+            return true;
         }
         case 6: {  // Frame Rate Lock
             int num = int(std::size(kFpsPresets));
             s_pending_fps_idx = (s_pending_fps_idx + direction + num) % num;
-            break;
+            return true;
         }
         case 7: {  // V-Sync
             s_pending_vsync = !s_pending_vsync;
-            break;
+            return true;
         }
         case 8: {  // Aspect Ratio
             int num = int(std::size(kAspectOptions));
             s_pending_aspect_idx = (s_pending_aspect_idx + direction + num) % num;
             if (s_pending_preset >= 0)
                 SetPendingResolution({kPresets[s_pending_preset].width, kPresets[s_pending_preset].height});
-            break;
+            return true;
         }
         case 9: {  // 3D Render Scale
-            s_pending_scale += direction * 10;
-            if (s_pending_scale < 50) s_pending_scale = 50;
-            if (s_pending_scale > 200) s_pending_scale = 200;
-            break;
+            const int prev = s_pending_scale;
+            s_pending_scale = std::clamp(s_pending_scale + direction * 10, 50, 200);
+            return s_pending_scale != prev;
         }
         case 10:  // Actions are activated by A, not by left/right.
-            break;
+            return false;
         default:
-            break;
+            return false;
     }
 }
 
@@ -426,10 +441,16 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         if (right && s_show_debug_menu) s_confirm_selection = 1;  // Revert Now
 
         if (btn_a) {
-            if (s_confirm_selection == 0) ConfirmNewSettings();
-            else RevertSettings();
+            if (s_confirm_selection == 0) {
+                ConfirmNewSettings();
+                QueueMenuSound(MenuSound::Confirm);
+            } else {
+                RevertSettings();
+                QueueMenuSound(MenuSound::Back);
+            }
         } else if (btn_b) {
             RevertSettings();
+            QueueMenuSound(MenuSound::Back);
         }
 
         if (!s_confirming) s_action_release.Arm();
@@ -485,6 +506,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
             constexpr int count = native_menu::ExitGameRow + 1;
             s_main_menu_row = (s_main_menu_row + (up ? -1 : 1) + count) % count;
             s_native_select = std::min(s_main_menu_row, native_menu::ExitGameRow - 1);
+            QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
         }
         pad.buttons &= ~0xF;
         pad.lx = pad.ly = 0;
@@ -509,6 +531,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 s_av_nav_index = kDisplayStart + (up ? kDisplayRows - 1 : 0);
                 s_native_select = 0;
                 pad.analog[0] = 0;
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
             } else {
                 if (up) pad.buttons |= 1;
                 if (down) pad.buttons |= 2;
@@ -524,6 +547,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 s_av_nav_index = s_native_select = 3;
                 pad.analog[1] = 0;
                 s_action_release.Arm();
+                QueueMenuSound(MenuSound::Back);
             } else if (up || down) {
                 const int row = s_av_nav_index - kDisplayStart;
                 if ((up && row == 0) || (down && row == kDisplayRows - 1)) {
@@ -533,10 +557,23 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                     s_av_nav_index += up ? -1 : 1;
                     s_native_select = 0;
                 }
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
             } else {
-                if (left) AdjustVideoSlot(s_av_nav_index,-1);
-                if (right) AdjustVideoSlot(s_av_nav_index,1);
-                if (btn_a && HasPendingChanges()) ApplyPendingSettings();
+                if ((left || right) && s_av_nav_index != kDisplayStart + 6) {
+                    if (AdjustVideoSlot(s_av_nav_index, left ? -1 : 1)) {
+                        QueueMenuSound(s_av_nav_index == kDisplayStart + 3 ? MenuSound::Toggle : MenuSound::Adjust);
+                    } else {
+                        QueueMenuSound(MenuSound::Invalid);
+                    }
+                }
+                if (btn_a) {
+                    if (HasPendingChanges()) {
+                        ApplyPendingSettings();
+                        QueueMenuSound(MenuSound::Confirm);
+                    } else if (s_av_nav_index == kDisplayStart + 6) {
+                        QueueMenuSound(MenuSound::Invalid);
+                    }
+                }
             }
         }
     } else if (state == GameMenuState::ControlsMenu) {
@@ -553,12 +590,13 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 [](uint32_t a){return *static_cast<const uint8_t*>(kernel::HostPtr(a));});
             if (slot >= 0) s_controls_nav_index = slot;
             if (!btn_b && ((btn_a && s_controls_nav_index == 3) ||
-                           (down && s_controls_nav_index == 3) || (up && s_controls_nav_index == 0))) {
+                           (down && s_controls_nav_index == 4) || (up && s_controls_nav_index == 0))) {
                 s_controls_page = 1;
                 s_controls_nav_index = up ? kControllerReferenceRows - 1 : 0;
                 s_native_select = 0;
                 pad.analog[0] = 0;
                 if (btn_a) s_action_release.Arm();
+                QueueMenuSound(btn_a ? MenuSound::Confirm : (up ? MenuSound::Up : MenuSound::Down));
             } else {
                 if (up) pad.buttons |= 1;
                 if (down) pad.buttons |= 2;
@@ -567,7 +605,16 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                     if (right) pad.buttons |= 8;
                 }
                 if (s_controls_nav_index == 0) {
-                    if (left || right || btn_a) InputSystem_SetL3Crouch(!InputSystem_GetL3Crouch());
+                    if (left || right || btn_a) {
+                        InputSystem_SetL3Crouch(!InputSystem_GetL3Crouch());
+                        QueueMenuSound(MenuSound::Toggle);
+                    }
+                    pad.analog[0] = 0;
+                } else if (s_controls_nav_index == 4) {
+                    if (left || right || btn_a) {
+                        InputSystem_SetPlayStationIcons(!InputSystem_GetPlayStationIcons());
+                        QueueMenuSound(MenuSound::Toggle);
+                    }
                     pad.analog[0] = 0;
                 }
             }
@@ -577,9 +624,11 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 s_controls_page = 0;
                 s_controls_nav_index = s_native_select = 3;
                 if (btn_a || btn_b) s_action_release.Arm();
+                QueueMenuSound(btn_a ? MenuSound::Confirm : MenuSound::Back);
             } else if (up || down) {
                 s_controls_nav_index = MoveMenuRow(s_controls_nav_index, kControllerReferenceRows, up);
                 s_native_select = 0;
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
             }
         }
     } else if (state == GameMenuState::KeyboardMouseMenu) {
@@ -599,6 +648,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 if (btn_b || binding == input::DesktopBindingCancelled) {
                     input::EndDesktopBindingCapture();
                     s_binding_capture = false;
+                    QueueMenuSound(MenuSound::Back);
                 } else if (binding) {
                     const int action = BindingPageStart() + s_kbm_nav_index;
                     const auto result = input::AssignDesktopBinding(static_cast<input::DesktopAction>(action), binding);
@@ -606,21 +656,26 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                         input::EndDesktopBindingCapture();
                         s_binding_capture = false;
                         app::Save();
+                        QueueMenuSound(MenuSound::Confirm);
                     } else {
                         s_binding_prompt = result == input::BindingResult::InUse
                             ? "Key in use. Try another" : "Reserved. Try another";
+                        QueueMenuSound(MenuSound::Invalid);
                     }
                 }
             } else if (btn_b) {
                 s_kbm_page = 0;
                 s_kbm_nav_index = s_native_select = 2;
+                QueueMenuSound(MenuSound::Back);
             } else if (left || right) {
                 const int page = s_kbm_page - kFirstBindingPage;
                 s_kbm_page = kFirstBindingPage + (page + (left ? -1 : 1) + kBindingPages) % kBindingPages;
                 s_kbm_nav_index = s_native_select = 0;
+                QueueMenuSound(left ? MenuSound::Left : MenuSound::Right);
             } else if (up || down) {
                 s_kbm_nav_index = MoveMenuRow(s_kbm_nav_index, BindingPageRows(), up);
                 s_native_select = 0;
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
             } else if (btn_a) {
                 const int action = BindingPageStart() + s_kbm_nav_index;
                 if (action < kBindingCount) {
@@ -634,6 +689,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                     s_kbm_page = 1;
                     s_kbm_nav_index = s_native_select = 0;
                 }
+                QueueMenuSound(MenuSound::Confirm);
             }
         } else
 #endif
@@ -641,6 +697,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
             if (up || down) {
                 s_kbm_nav_index = (s_kbm_nav_index + (up ? 2 : 1)) % 3;
                 s_native_select = s_kbm_nav_index;
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
             }
 
             if (s_kbm_nav_index == 0) {
@@ -650,6 +707,9 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                         input::mouseSensitivity = (input::mouseSensitivity <= 15) ? 10 : input::mouseSensitivity - 5;
                         app::Save();
                         LOGI("kbm_menu: mouse_sensitivity decreased to %u%%", input::mouseSensitivity);
+                        QueueMenuSound(MenuSound::Adjust);
+                    } else {
+                        QueueMenuSound(MenuSound::Invalid);
                     }
                 }
                 if (right) {
@@ -657,6 +717,9 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                         input::mouseSensitivity = std::min(400u, input::mouseSensitivity + 5);
                         app::Save();
                         LOGI("kbm_menu: mouse_sensitivity increased to %u%%", input::mouseSensitivity);
+                        QueueMenuSound(MenuSound::Adjust);
+                    } else {
+                        QueueMenuSound(MenuSound::Invalid);
                     }
                 }
             } else if (s_kbm_nav_index == 1) {
@@ -665,6 +728,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                     input::invertMouseY = !input::invertMouseY;
                     app::Save();
                     LOGI("kbm_menu: invert_mouse_y toggled to %s", input::invertMouseY ? "On" : "Off");
+                    QueueMenuSound(MenuSound::Toggle);
                 }
             } else if (s_kbm_nav_index == 2) {
                 // View Controls
@@ -676,6 +740,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
 #endif
                     s_kbm_nav_index = s_native_select = 0;
                     s_action_release.Arm();
+                    QueueMenuSound(MenuSound::Confirm);
                 }
             }
 
@@ -683,6 +748,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 s_kbm_page = 0;
                 s_kbm_transition = -1;
                 s_action_release.Arm();
+                QueueMenuSound(MenuSound::Back);
             }
         } else {
             if (left || right || btn_a || btn_b) {
@@ -695,9 +761,11 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 s_kbm_nav_index = s_native_select = 2;
 #endif
                 if (btn_a || btn_b) s_action_release.Arm();
+                QueueMenuSound(btn_a ? MenuSound::Confirm : MenuSound::Back);
             } else if (up || down) {
                 s_kbm_nav_index = MoveMenuRow(s_kbm_nav_index, kKeyboardReferenceRows, up);
                 s_native_select = 0;
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
             }
         }
     } else if (state == GameMenuState::OptionsMenu) {
@@ -720,6 +788,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         if (up || down) {
             s_options_nav_index = (s_options_nav_index + (up ? -1 : 1) + total_items) % total_items;
             s_native_select = native_menu::OptionsWidgetRow(s_options_nav_index);
+            QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
         }
         // The native menu must not also process held directions on subsequent polls.
         pad.buttons &= ~0xF;
@@ -731,6 +800,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
             pad.analog[0] = 0;
             s_action_release.Arm();
             s_was_in_kbm_menu = false;
+            QueueMenuSound(MenuSound::Confirm);
         }
     } else {
         s_was_in_av_menu = false; s_av_page = 0; s_av_nav_index = 0;
@@ -952,6 +1022,12 @@ void GraphicsMenu_RenderUi(double fps) {
 int GraphicsMenu_TakeNativeSelection() {
     const int result=s_native_select; s_native_select=-1; return result;
 }
+std::vector<int> GraphicsMenu_TakePendingSounds() {
+    std::lock_guard lock(s_sound_mutex);
+    std::vector<int> out;
+    out.swap(s_pending_sounds);
+    return out;
+}
 bool GraphicsMenu_NativeText(int role, bool value, std::string& text) {
     if (GetCurrentMenuState()!=GameMenuState::AudioVideoMenu) return false;
     if (role==4) {
@@ -967,6 +1043,12 @@ bool GraphicsMenu_NativeText(int role, bool value, std::string& text) {
     }
     if (role<0 || role>3 || (s_av_page==0 && !s_confirming)) return false;
     if (s_confirming) {
+        if (!value && role >= 2) {
+            if (input::DesktopUsesKeyboardPrompts()) text = role == 2 ? "Keep Changes (Enter)" : "Revert (Esc)";
+            else if (controller_icons::ShowingPlayStation()) text = role == 2 ? "Keep Changes \x01" : "Revert \x04";
+            else text = role == 2 ? "Keep Changes (A)" : "Revert (B)";
+            return true;
+        }
         int seconds=std::max(0,int(std::chrono::duration_cast<std::chrono::seconds>(s_confirm_deadline-std::chrono::steady_clock::now()).count())+1);
         const auto& cur=app::Get();
         const bool high_fps = (cur.fps_cap > 60);
@@ -974,8 +1056,8 @@ bool GraphicsMenu_NativeText(int role, bool value, std::string& text) {
             const std::string labels[]={
                 "Frame Rate",
                 "Higher frame rates may affect gameplay.",
-                "Keep Changes (A)",
-                "Revert (B)"
+                "",
+                ""
             };
             const std::string values[]={
                 std::to_string(cur.fps_cap) + " FPS",
@@ -986,7 +1068,7 @@ bool GraphicsMenu_NativeText(int role, bool value, std::string& text) {
             text=value?values[role]:labels[role];
             return true;
         } else {
-            const std::string labels[]={"Resolution","Window Mode","Keep Changes (A)","Revert (B)"};
+            const std::string labels[]={"Resolution","Window Mode","",""};
             const std::string values[]={
                 (cur.width>0 && cur.height>0?std::to_string(cur.width)+"x"+std::to_string(cur.height):"Auto"),
                 kDisplayModeNames[int(cur.display_mode)],
@@ -1009,9 +1091,18 @@ bool ControlsMenu_NativeText(int role, bool is_value, std::string& text) {
                                      : s_controls_nav_index == 0 ? "Change" : "Toggle";
         return true;
     case 12: text = s_controls_page ? "Back to Controller" : "Back"; return true;
-    case 4: text.clear(); return true;
+    case 4:
+        if (s_controls_page) {
+            text.clear();
+            return true;
+        }
+        text = !InputSystem_GetPlayStationIcons() ? "Button Icons: Xbox"
+             : controller_icons::Available() ? "Button Icons: PlayStation" : "Button Icons: PlayStation (unavailable)";
+        return true;
     case 0: text = is_value ? (InputSystem_GetL3Crouch() ? "On" : "Off") : "L3 Crouch"; return true;
-    case 3: text = is_value ? "(A) View" : "View Controls"; return true;
+    case 3:
+        text = is_value ? "View" : "View Controls";
+        return true;
     default: return false; // Native Vibration and Crouch Mode labels and values.
     }
 }
@@ -1097,7 +1188,7 @@ bool KeyboardMouseMenu_NativeText(int role, bool is_value, std::string& text) {
                 text = "View Controls";
 #endif
             } else {
-                text = "(A) View";
+                text = ViewControlsPrompt();
             }
             return true;
         }
@@ -1141,7 +1232,10 @@ std::string GraphicsMenu_CompactRowText(int row, bool value) {
         const char* labels[] = {"Move / Camera", "Crouch / Fire", "Reload / Cover", "Jump / Evade",
                                 "Hostage / Grab", "Weapon Inventory", "Dual Wield / Counter-Kill"};
         const char* values[] = {"LS / RS", InputSystem_GetL3Crouch() ? "LT (L3) / RT" : "LT / RT",
-                                "X", "A / Y", "B", "Black (RB)", "Y / X"};
+                                "X", "A / Y", "B", "RB", "Y / X"};
+        const char* playStation[] = {"LS / RS", InputSystem_GetL3Crouch() ? "L2 (L3) / R2" : "L2 / R2",
+                                    "Square", "Cross / Triangle", "Circle", "R1", "Triangle / Square"};
+        if (value && InputSystem_GetPlayStationIcons() && controller_icons::Available()) return playStation[row];
         return value ? values[row] : labels[row];
     }
     case GameMenuState::KeyboardMouseMenu:

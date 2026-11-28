@@ -14,12 +14,23 @@ HEADERS = {"audio/apu_clock.h", "cpu/x86_context.h", "cpu/x86_ops.h"}
 FREESTANDING = {"cmath", "cstdint", "cstring", "limits", "type_traits"}
 CRT = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 IMPORTS = {"xbe-vcruntime.lib", "xbe-ucrt-heap.lib", "xbe-ucrt-math.lib"}
+CONTROLLER_OVERLAYS = {
+    "resources/controller/buttons_PlayStation_overlay.png":
+        "b51ce8e304719b8406d29262886fb437baa20742dfc3e78dc72aab81b8e54e26",
+    "resources/controller/buttons_Xbox360_overlay.png":
+        "b9e052fae9a0302bb94980457d6530daa9aae35f582a021111c820d5cd73efb8",
+}
 WINDOWS_SYSTEM = set("""
     advapi32 bcrypt bcryptprimitives cfgmgr32 combase comdlg32 crypt32 dbghelp dwmapi
     gdi32 gdi32full hid imm32 iphlpapi kernel32 kernelbase msvcrt ntdll ole32 oleaut32
     powrprof psapi rpcrt4 secur32 setupapi shell32 shlwapi ucrtbase user32 userenv
     version vulkan-1 winhttp winmm wintrust ws2_32
 """.split())
+
+def verify_controller_overlay(name, content):
+    png = content.read(65537)
+    if hashlib.sha256(png).hexdigest() != CONTROLLER_OVERLAYS[name]:
+        raise ValueError(f"Unexpected controller overlay contents: {name}")
 
 
 def validate(archive_path, title, llvm_readobj, coff_dir=None, source_dxc=None):
@@ -34,6 +45,7 @@ def validate(archive_path, title, llvm_readobj, coff_dir=None, source_dxc=None):
         {"README.txt", "compiler/config/game.toml", "compiler/xdk/5849/layout.toml",
          "LICENSES/Bulletproof-MIT.txt", "LICENSES/THIRD_PARTY_NOTICES.md",
          "LICENSES/PROVENANCE.txt", "LICENSES/SDL3.txt", "LICENSES/SDK-THIRD-PARTY.txt"}
+        | set(CONTROLLER_OVERLAYS)
         | {"compiler/freestanding/" + name for name in FREESTANDING}
         | {"compiler/include/" + name for name in HEADERS}
     )
@@ -123,7 +135,9 @@ def validate(archive_path, title, llvm_readobj, coff_dir=None, source_dxc=None):
                             or PurePosixPath(name).name != PurePosixPath(target).name):
                         raise ValueError(f"Unexpected hard link: {name}")
                 with opened(item) as content:
-                    if name in elf_tools or lib:
+                    if name in CONTROLLER_OVERLAYS:
+                        verify_controller_overlay(name, content)
+                    elif name in elf_tools or lib:
                         if content.read(4) != b"\x7fELF":
                             raise ValueError(f"Invalid ELF payload: {name}")
                         elf_files.add(name)

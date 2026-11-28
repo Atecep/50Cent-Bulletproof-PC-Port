@@ -191,6 +191,7 @@ struct State {
     // and rects stay in the frame's. 1 for any other render target or multisample type.
     float super_x = 1, super_y = 1;
     RasterDomain raster_domain = RasterDomain::Native;
+    float draw_horizontal_scale = 1.0f;  // centred scale of a title's scoped overlay
 
     // Not API state, and kept last: the render thread's recorder sends the plain data before it. A bit per 64 byte
     // block of this State, set by whoever writes the block, so the recorder compares only the blocks written since its

@@ -4,6 +4,7 @@
 #include "core/desktop_input.h"
 #include "core/log.h"
 #include "core/mouse_rate.h"
+#include "game/controller_camera.h"
 #include "game/prompt_bindings.h"
 
 static void Key(SDL_Scancode code, bool down, SDL_Keymod mod = SDL_KMOD_NONE) {
@@ -19,6 +20,33 @@ static void Focus(bool focused) {
     SDL_Event event{};
     event.type = focused ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST;
     input::DesktopEvent(event);
+}
+
+static void TestControllerCamera() {
+    using namespace controller_camera;
+    constexpr float radiansPerDegree = std::numbers::pi_v<float> / 180.0f;
+    assert(PitchInput(0.0f) == 0.0f);
+    assert(PitchGain(0.0f) == 1.0f);
+    for (float stick : {0.095f, 0.25f, 0.356f, 0.62f, 1.0f}) {
+        const auto pitch = PitchInput(stick);
+        assert(PitchInput(-stick) == -pitch);
+        assert(PitchGain(-stick) == PitchGain(stick));
+        assert(std::abs(pitch) < 0.9999f);
+        const float pitchRate = 42.0f * radiansPerDegree * pitch * pitch * PitchGain(stick);
+        const float yawRate = (stick <= 0.25f ? 30.0f * radiansPerDegree : 3.9f) * stick;
+        assert(std::abs(pitchRate - yawRate) < 0.00001f);
+        for (float fps : {30.f, 60.f, 90.f, 120.f}) {
+            const float nativeStep = stick <= 0.25f ? yawRate / fps : stick * 0.065f;
+            const float corrected = nativeStep + YawCapCorrection(stick, nativeStep, 0.065f, 1.0f / fps);
+            assert(std::abs(corrected * fps - yawRate) < 0.00001f);
+            assert(YawCapCorrection(-stick, -nativeStep, 0.065f, 1.0f / fps) ==
+                   -YawCapCorrection(stick, nativeStep, 0.065f, 1.0f / fps));
+        }
+    }
+    assert(YawCapCorrection(0.0f, 0.02f, 0.065f, 1.0f / 120.0f) == 0.0f);
+    assert(YawCapCorrection(0.6f, 0.02f, 0.065f, 1.0f / 120.0f) == 0.0f);
+    assert(YawCapCorrection(0.6f, -0.039f, 0.065f, 1.0f / 120.0f) == 0.0f);
+    assert(YawCapCorrection(0.6f, 0.039f, 0.065f, 0.0f) == 0.0f);
 }
 
 static void TestPromptBindings() {
@@ -694,5 +722,6 @@ int main() {
     TestPromptDevice();
     TestPromptBindings();
     TestGlobalButtonConversions();
+    TestControllerCamera();
 }
 

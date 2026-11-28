@@ -7,11 +7,21 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from audit_package import validate
+from audit_package import CONTROLLER_OVERLAYS, validate, verify_controller_overlay
 from tools.linux.package_portable import write_archive
 
 
 class AssetsDirectoryTest(unittest.TestCase):
+    def test_controller_overlay_matches_the_supplied_resource(self):
+        repo = Path(__file__).resolve().parents[2]
+        for overlay in CONTROLLER_OVERLAYS:
+            with self.subTest(overlay=overlay):
+                resource = repo / overlay
+                with resource.open("rb") as png:
+                    verify_controller_overlay(overlay, png)
+                with self.assertRaisesRegex(ValueError, "Unexpected controller overlay contents"):
+                    verify_controller_overlay(overlay, io.BytesIO(resource.read_bytes() + b"changed"))
+
     def test_linux_packager_explicitly_writes_empty_assets(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

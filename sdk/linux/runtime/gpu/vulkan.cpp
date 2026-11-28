@@ -242,6 +242,8 @@ struct Target {
 struct Tex {
     ImageRes res; TextureDesc d; VkFormat fmt = VK_FORMAT_UNDEFINED;
     uint32_t levels = 1; uint64_t sig = 0, frame = 0, palette = 0; uint8_t flags = 0;
+    bool overlay_match = false;
+    uint32_t overlay_variant = 0;
 };
 bool ChangedTarget(const Target& t) {
     if (t.drawn || t.read.empty()) return false;
@@ -1408,6 +1410,8 @@ void VulkanBackend::UploadTexImage(Tex& tx, const TextureDesc& d, const FormatIn
         if (trace) video_trace::RenderEvent("texture_decode", presents_, video_trace::Now() - start,
                                       px.size(), d.format);
         if (px.empty()) continue;
+        if (tx.overlay_variant && l == 0 && f == 0)
+            app::kGame.indexed_texture_overlay->apply(px.data(), pitch);
         g_vkPerf.texups++; g_vkPerf.texupBytes += px.size();
         uint32_t lw = std::max(1u, d.width >> l), lh = std::max(1u, d.height >> l);
         if (fi.compressed) { lw = (lw + 3) & ~3u; lh = (lh + 3) & ~3u; }
@@ -1445,7 +1449,18 @@ VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const Tex
         const auto start = traceDetail ? video_trace::Now() : 0;
         uint64_t sig = MemSig(d.data, total) ^ DirtyEpoch(d.data) ^ palette.hash;
         if (traceDetail) textureSignatureNs_ += video_trace::Now() - start;
-        if (sig != tx.sig || !same) { tx.sig = sig; UploadTexImage(tx, d, fi, p, palette.va ? palette.colours : nullptr); }
+        const bool changed = sig != tx.sig || !same;
+        const auto* overlay = app::kGame.indexed_texture_overlay;
+        if (changed) {
+            tx.overlay_match = overlay && palette.va && !d.linear && !d.cube && d.depth == 1 && d.levels == 1 &&
+                               overlay->matches(d.width, d.height, p, palette.colours);
+        }
+        const uint32_t variant = tx.overlay_match ? overlay->variant() : 0;
+        if (changed || variant != tx.overlay_variant) {
+            tx.sig = sig;
+            tx.overlay_variant = variant;
+            UploadTexImage(tx, d, fi, p, palette.va ? palette.colours : nullptr);
+        }
     }
     if (fi.depth) info.shadow = ShadowDepthKind(d.format);
     return tx.res.SampleView();
@@ -1704,13 +1719,19 @@ bool VulkanBackend::BeginTargetPass(Target* rt, Target* ds) {
 void VulkanBackend::EndPass() { vkCmdEndRenderPass(Cmd()); }
 void VulkanBackend::SetViewportScissor(const State& s, GuestExtent size, uint32_t targetW, uint32_t targetH) {
     float W = float(targetW), H = float(targetH);
-    VkViewport vp{0, H, W, -H, 0, 1};  // negative height: shaders emit D3D clip space
+    const float drawWidth = W * s.draw_horizontal_scale;
+    const float drawLeft = (W - drawWidth) * 0.5f;
+    VkViewport vp{drawLeft, H, drawWidth, -H, 0, 1};  // negative height: shaders emit D3D clip space
     vkCmdSetViewport(Cmd(), 0, 1, &vp);
     float sc = W / size.w;
     int32_t x0 = int32_t((s.viewport.x + size.dx) * sc), y0 = int32_t(s.viewport.y * sc);
     int32_t x1 = int32_t((s.viewport.x + s.viewport.w + size.dx) * sc), y1 = int32_t((s.viewport.y + s.viewport.h) * sc);
     if (s.scissor_count) { x0 = std::max(x0, int32_t((s.scissors[0] + size.dx) * sc)); y0 = std::max(y0, int32_t(s.scissors[1] * sc)); x1 = std::min(x1, int32_t((s.scissors[2] + size.dx) * sc)); y1 = std::min(y1, int32_t(s.scissors[3] * sc)); }
     if (size.dx != 0) { if (x0 <= int32_t(size.dx * sc)) x0 = 0; if (x1 >= int32_t((float(size.w) - size.dx) * sc)) x1 = int32_t(W); }
+    if (s.draw_horizontal_scale != 1.0f) {
+        x0 = int32_t(std::floor(drawLeft + x0 * s.draw_horizontal_scale));
+        x1 = int32_t(std::ceil(drawLeft + x1 * s.draw_horizontal_scale));
+    }
     int32_t cx0 = std::clamp<int32_t>(x0, 0, int32_t(W)), cy0 = std::clamp<int32_t>(y0, 0, int32_t(H));
     int32_t cx1 = std::clamp<int32_t>(x1, 0, int32_t(W)), cy1 = std::clamp<int32_t>(y1, 0, int32_t(H));
     VkRect2D rect{{cx0, cy0}, {uint32_t(std::max(0, cx1 - cx0)), uint32_t(std::max(0, cy1 - cy0))}};

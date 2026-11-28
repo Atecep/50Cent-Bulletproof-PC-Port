@@ -129,6 +129,11 @@ struct Option {  // a setting in the settings file, flag or value
     bool* flag;
     uint32_t* value;
 };
+struct IndexedTextureOverlay {
+    bool (*matches)(uint32_t width, uint32_t height, const uint8_t* indices, const uint32_t* palette);
+    uint32_t (*variant)();  // 0 = original atlas, non-zero = overlay variant to apply
+    void (*apply)(uint8_t* bgra, uint32_t pitch);
+};
 struct GameInfo {
     const wchar_t* title;        // window and splash
     const wchar_t* short_title;  // message boxes
@@ -155,6 +160,9 @@ struct GameInfo {
     // a PC window has no overscan and shows them as black bars at the top and bottom. The host
     // presents these rows alone, scaled to the output. Height 0 presents the whole frame.
     uint32_t picture_top = 0, picture_height = 0;
+    const IndexedTextureOverlay* indexed_texture_overlay = nullptr;
+    // Optional guest return address for a CopyRects that must finish before CPU writes resume.
+    uint32_t ordered_copy_caller = 0;
 };
 extern const GameInfo kGame;
 

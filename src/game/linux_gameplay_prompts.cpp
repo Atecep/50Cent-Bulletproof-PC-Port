@@ -130,75 +130,42 @@ bool GameplayPromptText(uint32_t node, uint32_t localized, std::string& text) {
 namespace {
 bool s_pagerUnreadActive = false;
 bool s_lastPagerKbm = false;
-constexpr uint32_t pagerMessageIconPtr = 0x00330740;
+constexpr uint32_t hudScenePtr = 0x0032FA30;
 constexpr uint32_t pagerUpdateLabelPtr = 0x003306C0;
+constexpr char pagerStartPath[] = "pagerMasterGroup/startGroup";
+
+void SetHudNodeVisible(X86Context& ctx, uint32_t node, bool visible) {
+    const auto saved = ctx;
+    ctx.ecx = node;
+    kernel::CallGuest(ctx, R32(R32(node) + 0x28), {visible ? 1u : 0u});
+    ctx = saved;
+}
 
 void UpdatePagerPromptInternal(X86Context& ctx, uint8_t* base) {
-    const uint32_t messageNode = R32(pagerMessageIconPtr);
-    const uint32_t labelNode = R32(pagerUpdateLabelPtr);
-    if (!s_pagerUnreadActive) {
-        if (messageNode) {
-            auto saved = ctx;
-            ctx.ecx = messageNode;
-            kernel::CallGuest(ctx, R32(R32(messageNode) + 0x28), {0});
-            ctx = saved;
-            kernel::W32(messageNode + 0x50, 0);
-        }
-        if (labelNode) {
-            auto saved = ctx;
-            ctx.ecx = labelNode;
-            kernel::CallGuest(ctx, R32(R32(labelNode) + 0x28), {0});
-            ctx = saved;
-            kernel::W32(labelNode + 0x50, 0);
-        }
-        return;
-    }
+    const bool useKbm = s_pagerUnreadActive && input::DesktopUsesKeyboardPrompts();
+    if (!useKbm && !s_lastPagerKbm) return;
 
-    const bool useKbm = input::DesktopUsesKeyboardPrompts();
-    s_lastPagerKbm = useKbm;
-    if (useKbm) {
-        if (messageNode) {
-            auto saved = ctx;
-            ctx.ecx = messageNode;
-            kernel::CallGuest(ctx, R32(R32(messageNode) + 0x28), {0});
+    const uint32_t scene = R32(hudScenePtr);
+    const uint32_t label = R32(pagerUpdateLabelPtr);
+    if (scene && label) {
+        static const uint32_t path = mem::AllocSystem(sizeof(pagerStartPath), 16);
+        if (path) {
+            std::memcpy(base + path, pagerStartPath, sizeof(pagerStartPath));
+            const auto saved = ctx;
+            ctx.ecx = scene;
+            const uint32_t start = kernel::CallGuest(ctx, 0x0002CF90, {path});
             ctx = saved;
-            kernel::W32(messageNode + 0x50, 0);
+            if (start) SetHudNodeVisible(ctx, start, !useKbm);
         }
-        if (labelNode) {
-            static uint32_t s_escText = 0;
-            if (!s_escText) {
-                s_escText = mem::AllocSystem(16, 16);
-                std::memcpy(base + s_escText, "[Esc]", 6);
-            }
-            auto saved = ctx;
-            ctx.ecx = labelNode;
-            kernel::CallGuest(ctx, 0x00051A80, {s_escText});
-            kernel::CallGuest(ctx, R32(R32(labelNode) + 0x28), {1});
-            ctx = saved;
-            kernel::W32(labelNode + 0x50, 1 | 0xFF0000);
-        }
-    } else {
-        if (messageNode) {
-            auto saved = ctx;
-            ctx.ecx = messageNode;
-            kernel::CallGuest(ctx, R32(R32(messageNode) + 0x28), {1});
-            ctx = saved;
-            kernel::W32(messageNode + 0x50, 1 | 0xFF0000);
-        }
-        if (labelNode) {
-            static uint32_t s_emptyText = 0;
-            if (!s_emptyText) {
-                s_emptyText = mem::AllocSystem(16, 16);
-                base[s_emptyText] = 0;
-            }
-            auto saved = ctx;
-            ctx.ecx = labelNode;
-            kernel::CallGuest(ctx, 0x00051A80, {s_emptyText});
-            kernel::CallGuest(ctx, R32(R32(labelNode) + 0x28), {0});
-            ctx = saved;
-            kernel::W32(labelNode + 0x50, 0);
+        // The update label is the native TextNode used for the Esc caption.
+        // Keep its original colours and change only the four corner opacities.
+        SetHudNodeVisible(ctx, label, useKbm);
+        for (uint32_t offset = 0x50; offset < 0x60; offset += sizeof(uint32_t)) {
+            const uint32_t rgb = R32(label + offset) & 0x00FFFFFF;
+            kernel::W32(label + offset, rgb | (useKbm ? 0xFF000000 : 0));
         }
     }
+    s_lastPagerKbm = useKbm;
 }
 } // namespace
 

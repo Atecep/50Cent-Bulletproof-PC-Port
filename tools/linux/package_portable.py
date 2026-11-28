@@ -218,6 +218,10 @@ def main():
         sdk = ROOT / "sdk"
         linux = sdk / "linux/runtime"
         title = cache_path(cache, "BULLETPROOF_PORTABLE_CONFIG", ROOT / "config/game.toml")
+        (stage / "resources/controller").mkdir(parents=True)
+        for name in ("buttons_PlayStation_overlay.png", "buttons_Xbox360_overlay.png"):
+            overlay = Path("resources/controller") / name
+            copy(ROOT / overlay, stage / overlay)
         for source, dest in {
             title: compiler / "config/game.toml",
             sdk / "xdk/5849/layout.toml": compiler / "xdk/5849/layout.toml",

@@ -1,13 +1,8 @@
 # 50 Cent: Bulletproof PC Port
 
-![50 Cent: Bulletproof PC Port](docs/images/cover.png)
+50 Cent: Bulletproof PC Port
 
-![Windows](https://img.shields.io/badge/Windows-3b82f6?style=flat-square)
-![Linux](https://img.shields.io/badge/Linux-4b5563?style=flat-square)
-![Vulkan](https://img.shields.io/badge/Vulkan-b91c1c?style=flat-square)
-![4K](https://img.shields.io/badge/4K-525252?style=flat-square)
-![120 FPS](https://img.shields.io/badge/120%20FPS-15803d?style=flat-square)
-![MIT License](https://img.shields.io/badge/MIT%20License-7c3aed?style=flat-square)
+Windows Linux Vulkan 4K 120 FPS MIT License
 
 Play *50 Cent: Bulletproof* on modern PCs with **4K resolution, up to 120 FPS, widescreen support and mouse and keyboard controls**.
 
@@ -19,14 +14,16 @@ An unofficial native PC port of the original Xbox game for Windows and Linux, po
 - **Vulkan renderer:** High-resolution rendering with adjustable 3D render scale and VSync.
 - **Up to 120 FPS:** Select between 30, 60, 90 and 120 FPS, with game timing adapted for higher frame rates.
 - **Up to 4K:** Eight resolution presets across widescreen (16:9) and classic (4:3) aspect ratios.
+- **Widescreen render:** Corrected widescreen rendering with proper 3D proportions, HUD scaling and positioning.
 - **Mouse and keyboard:** Mouse aiming, adjustable sensitivity, remappable controls and updated input prompts.
 - **Controller support:** Play with an Xbox controller.
+- **Icons:** Switchable Xbox 360 and PlayStation controller button icons.
 - **Display modes:** Windowed, borderless and fullscreen.
 - **Audio and gameplay improvements:** Adapted audio playback, input and gameplay timing for modern PCs.
 - **Automatic recompilation:** Game code is prepared automatically on first launch.
 - **Portable and offline:** No installer, external compiler or internet connection required to play.
 
-![Gameplay screenshot](docs/images/gameplay.png)
+Gameplay screenshot
 
 ## Supported resolutions
 

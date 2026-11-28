@@ -45,6 +45,7 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -e HOME=/work 
   -v "$repo/CMakePresets.json:/src/CMakePresets.json:ro" \
   -v "$repo/LICENSE:/src/LICENSE:ro" -v "$repo/THIRD_PARTY_NOTICES.md:/src/THIRD_PARTY_NOTICES.md:ro" \
   -v "$repo/sdk:/src/sdk:ro" -v "$repo/src:/src/src:ro" -v "$repo/tools:/src/tools:ro" \
+  -v "$repo/resources:/src/resources:ro" \
   -v "$metadata:/inputs/title.toml:ro" -v "$output:/work" \
   bulletproof-jammy bash /src/tools/linux/build_portable_jammy.sh /inputs/title.toml /work
 ```

@@ -1,5 +1,6 @@
 #include <SDL3/SDL_init.h>
 #include "app/app.h"
+#include "../game/controller_icons.h"
 #include "bulletproof_metadata.h"
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 void BulletproofLinuxLoaded();
@@ -19,6 +20,7 @@ namespace {
 void SetAppMetadata() {
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING, bulletproof_metadata::name);
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING, bulletproof_metadata::version);
+    controller_icons::Load();
 }
 }
 
@@ -52,4 +54,8 @@ const app::GameInfo app::kGame = {
     .ui = GraphicsMenu_RenderUi,          // ImGui drawing each frame
     .pad = GraphicsMenu_ProcessPad,       // changes a polled pad
     .rumble = nullptr,                    // changes a rumble before it is set
+    .indexed_texture_overlay = &controller_icons::kOverlay,
+    // Pager wallpaper: the title reuses the CPU-written source after CopyRects.
+    // Race identified by joeygio in https://github.com/hk21x/50cent-recomp/pull/7.
+    .ordered_copy_caller = 0x00114B86,
 };

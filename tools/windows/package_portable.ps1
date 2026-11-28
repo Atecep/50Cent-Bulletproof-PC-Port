@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Build,
     [Parameter(Mandatory)][string]$OutputDirectory,
@@ -30,6 +30,9 @@ function Add-File([string]$Name, [string]$Source) {
 }
 
 Add-File Bulletproof.exe "$buildPath/Bulletproof_portable.exe"
+foreach ($overlay in 'buttons_PlayStation_overlay.png', 'buttons_Xbox360_overlay.png') {
+    Add-File "resources/controller/$overlay" "$root/resources/controller/$overlay"
+}
 Add-File dxcompiler.dll "$buildPath/dxcompiler.dll"
 if (Test-Path -LiteralPath "$buildPath/dxil.dll" -PathType Leaf) {
     Add-File dxil.dll "$buildPath/dxil.dll"

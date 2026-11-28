@@ -1,5 +1,6 @@
 #include "input_system.h"
 
+#include <atomic>
 #include <cctype>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 
 namespace {
 bool s_l3_crouch = true;
+std::atomic_bool s_playstation_icons = false;
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 constexpr const char* bindingNames[] = {"move_forward", "move_backward", "move_left",
                                       "move_right", "fire", "jump", "reload", "crouch", "evade",
@@ -30,13 +32,23 @@ void InputSystem_SetL3Crouch(bool enabled) {
     app::Save();
 }
 
+bool InputSystem_GetPlayStationIcons() {
+    return s_playstation_icons.load(std::memory_order_relaxed);
+}
+
+void InputSystem_SetPlayStationIcons(bool enabled) {
+    if (s_playstation_icons.exchange(enabled, std::memory_order_relaxed) != enabled) app::Save();
+}
+
 void InputSystem_Load(const void* toml_table) {
     s_l3_crouch = true;
+    s_playstation_icons = false;
 #if defined(__linux__) || defined(XBE_VK_TARGET)
     input::ResetDesktopBindings();
 #endif
     if (!toml_table) return;
     const auto& table = *static_cast<const toml::table*>(toml_table);
+    s_playstation_icons = table["button_icons"].value_exact<std::string_view>() == "playstation";
 
     if (const auto enabled = table["l3_crouch"].value_exact<bool>()) {
         s_l3_crouch = *enabled;
@@ -62,6 +74,7 @@ void InputSystem_Save(void* toml_table) {
     auto& table = *static_cast<toml::table*>(toml_table);
     table.erase("controller_profile");
     table.insert_or_assign("l3_crouch", s_l3_crouch);
+    table.insert_or_assign("button_icons", InputSystem_GetPlayStationIcons() ? "playstation" : "xbox");
 #if defined(__linux__) || defined(XBE_VK_TARGET)
     const auto bindings = input::GetDesktopBindings();
     toml::table keyboard;

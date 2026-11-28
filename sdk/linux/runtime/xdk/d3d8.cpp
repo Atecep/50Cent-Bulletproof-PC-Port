@@ -126,6 +126,7 @@ void Refresh(const void* p, uint32_t va, size_t n) {
 }
 
 std::unique_ptr<gpu::Backend> g_backend;
+thread_local float g_draw_horizontal_scale = 1.0f;
 bool g_frame_widened = true;  // gpu::Backend::WidensFrame of the backend CreateBackend made, before any wrapper
 std::recursive_mutex g_lock;
 
@@ -853,7 +854,11 @@ HLE_STDCALL(D3DDevice_Clear, 6) {
 
 HLE_STDCALL(D3DDevice_CopyRects, 5) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    if (g_backend) g_backend->Copy(SurfaceOf(a[0]), SurfaceOf(a[3]), a[2], a[1], a[4]);
+    if (g_backend) {
+        g_backend->Copy(SurfaceOf(a[0]), SurfaceOf(a[3]), a[2], a[1], a[4]);
+        if (app::kGame.ordered_copy_caller && R32(ctx.esp) == app::kGame.ordered_copy_caller)
+            g_backend->Flush();
+    }
     return 0;
 }
 
@@ -1345,12 +1350,25 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 
 // drawing
 
+float d3d::ExchangeDrawHorizontalScale(float scale) {
+    const float previous = g_draw_horizontal_scale;
+    g_draw_horizontal_scale = scale;
+    return previous;
+}
+
+static void SubmitDraw(uint32_t primitive, uint32_t start, uint32_t count, const uint8_t* indices) {
+    if (!g_backend) return;
+    if (g_state.draw_horizontal_scale != g_draw_horizontal_scale)
+        Set(g_state.draw_horizontal_scale, g_draw_horizontal_scale);
+    g_backend->Draw(g_state, primitive, start, count, indices);
+}
+
 HLE_STDCALL(D3DDevice_DrawVertices, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     HleScope hle;
     Walk(Dev(kDevPush));  // constants/attributes pushed inline since the last drain apply to this draw
     SyncDeferred();
-    if (g_backend) g_backend->Draw(g_state, a[0], a[1], a[2], nullptr);
+    SubmitDraw(a[0], a[1], a[2], nullptr);
     return 0;
 }
 
@@ -1360,7 +1378,7 @@ HLE_STDCALL(D3DDevice_DrawIndexedVertices, 3) {
     Walk(Dev(kDevPush));  // constants/attributes pushed inline since the last drain apply to this draw
     SyncDeferred();
     const uint8_t* indices = a[2] ? static_cast<const uint8_t*>(HostPtr(a[2])) : nullptr;
-    if (g_backend) g_backend->Draw(g_state, a[0], 0, a[1], indices);
+    SubmitDraw(a[0], 0, a[1], indices);
     return 0;
 }
 
@@ -1398,7 +1416,7 @@ void DrawUp(uint32_t prim, uint32_t count, const void* vertices, uint32_t stride
     SyncDeferred();
     auto stream = g_state.streams[0];
     Set(g_state.streams[0], {UpVertices(vertices, count * stride), stride});
-    g_backend->Draw(g_state, prim, 0, count, nullptr);
+    SubmitDraw(prim, 0, count, nullptr);
     Set(g_state.streams[0], stream);
 }
 

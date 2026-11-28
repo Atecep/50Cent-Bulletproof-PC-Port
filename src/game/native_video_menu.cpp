@@ -156,6 +156,19 @@ void Select(X86Context& ctx, const GraphicsMenuRows& rows) {
     }
     ctx=saved;
 }
+void PlayPendingSounds(X86Context& ctx) {
+    const auto sounds = GraphicsMenu_TakePendingSounds();
+    if (sounds.empty()) return;
+    constexpr uint32_t manager = 0x0032A170;
+    const auto saved = ctx;
+    for (int id : sounds) {
+        if (id < 0 || id > 8) continue;
+        ctx.ecx = manager;
+        kernel::CallGuest(ctx, 0x00048BC0, {static_cast<uint32_t>(id), 0x3F800000u});
+        ctx = saved;
+    }
+}
+
 void KeyboardTransition(X86Context& ctx, uint8_t* base) {
     const int transition = GraphicsMenu_TakeKeyboardTransition();
     if (!transition) return;
@@ -260,6 +273,7 @@ X86_FUNC(sub_00053680) {
     SyncPagerPrompt(ctx, base);
 #endif
     KeyboardTransition(ctx, base);
+    PlayPendingSounds(ctx);
     const auto node=ctx.ecx;
     const auto descriptor = native_menu::Descriptor(Read);
     const bool active=Active();

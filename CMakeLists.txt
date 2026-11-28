@@ -1,7 +1,7 @@
 # 50 Cent: Bulletproof – PC Port
 
 cmake_minimum_required(VERSION 3.25)
-project(Bulletproof VERSION 0.8.0 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
+project(Bulletproof VERSION 0.8.1 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
 
 set(BULLETPROOF_PUBLIC_NAME "50 Cent: Bulletproof – PC Port")
 configure_file(src/common/bulletproof_metadata.h.in bulletproof_metadata.h @ONLY)
@@ -57,6 +57,20 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND XBE_LINUX_PORTABLE_EXPERIMENT) OR XBE
         "0abb01d5e8b323f13d26ac98b619e42220795093" game ${portable_exclude})
 endif()
 
+set(controller_overlays
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/buttons_PlayStation_overlay.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/buttons_Xbox360_overlay.png")
+foreach(target IN ITEMS Bulletproof Bulletproof_portable)
+    if(TARGET ${target})
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${controller_overlays})
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/resources/controller"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${controller_overlays}
+                "$<TARGET_FILE_DIR:${target}>/resources/controller/"
+            VERBATIM)
+    endif()
+endforeach()
+
 if(WIN32)
     enable_language(RC)
     configure_file(src/common/bulletproof_version.rc.in bulletproof_version.rc @ONLY)
@@ -87,7 +101,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(desktop_input_test PRIVATE src "${SDK}/linux/runtime")
         target_link_libraries(desktop_input_test PRIVATE SDL3::SDL3-static)
         add_test(NAME desktop_input COMMAND desktop_input_test)
-        add_executable(l3_crouch_test tests/l3_crouch_test.cpp src/game/input_system.cpp
+        add_executable(l3_crouch_test tests/l3_crouch_test.cpp src/game/input_system.cpp src/game/controller_icons.cpp
             "${SDK}/linux/runtime/core/desktop_input.cpp")
         target_include_directories(l3_crouch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${SDK}/linux/runtime")
         target_link_libraries(l3_crouch_test PRIVATE tomlplusplus::tomlplusplus SDL3::SDL3-static)

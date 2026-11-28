@@ -21,6 +21,8 @@ docs/IMPORT_PROVENANCE.md
 docs/KNOWN_ISSUES.md
 docs/LICENSING.md
 inspect_xbe.py
+resources/controller/buttons_PlayStation_overlay.png
+resources/controller/buttons_Xbox360_overlay.png
 sdk/.gitattributes
 sdk/.gitignore
 sdk/LICENSE
@@ -133,6 +135,9 @@ sdk/xdk/5849/signatures.toml
 src/common/bulletproof_metadata.h.in
 src/common/bulletproof_version.rc.in
 src/common/game_info.cpp
+src/game/controller_camera.h
+src/game/controller_icons.cpp
+src/game/controller_icons.h
 src/game/crouch_grounding.cpp
 src/game/framerate_timing.cpp
 src/game/framerate_timing.h
