@@ -54,6 +54,15 @@ namespace native_menu {
 inline constexpr uint32_t MainMenuDescriptor = 0x003335A0;
 inline constexpr int ExitGameRow = 3;
 
+enum class ExitDialogAction { None, Move, Back, Quit };
+
+inline constexpr ExitDialogAction ExitDialogInput(int selection, bool move, bool confirm, bool cancel) {
+    if (cancel) return ExitDialogAction::Back;
+    if (move) return ExitDialogAction::Move;
+    if (confirm) return selection == 1 ? ExitDialogAction::Quit : ExitDialogAction::Back;
+    return ExitDialogAction::None;
+}
+
 inline constexpr const char* MainMenuLabel(int row) {
     constexpr const char* labels[] = {"New Game", "Load Game", "Options", "Exit Game"};
     return row >= 0 && row <= ExitGameRow ? labels[row] : nullptr;

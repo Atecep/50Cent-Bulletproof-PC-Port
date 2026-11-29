@@ -2,6 +2,7 @@
 #include "linux_gameplay_prompts.h"
 
 #include "prompt_bindings.h"
+#include "controller_icons.h"
 #include "core/desktop_input.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
@@ -25,17 +26,23 @@ constexpr uint32_t measureLabelCaller = 0x0004DEC1;
 constexpr uint32_t textBoxStringCaller = 0x000551C0;
 constexpr uint32_t textBoxHeaderCaller = 0x00053708;
 constexpr size_t textCapacity = 256;
+constexpr uint32_t stealPromptCaller = 0x0007D5DD;
+constexpr uint32_t firstInteractionGroup = 0x003308C0;
+thread_local bool stealInFirstSlot = false;
 
 struct Prompt {
     uint32_t node = 0;
     uint32_t localized = 0;
     uint32_t scratch = 0;
     std::string text;
+    prompts::Control control{};
+    std::string caption;
 };
 thread_local std::array<Prompt, 4> hudPrompts;
 struct Measurement {
     Prompt& prompt;
     const std::string& binding;
+    prompts::Control control;
 };
 thread_local Measurement* measuring = nullptr;
 
@@ -46,7 +53,13 @@ void AdaptTextBox(X86Context& ctx, uint8_t* base) {
     if (!end) return;
     const std::string_view source(start, end - start);
     std::string text;
-    if (!prompts::AdaptGlyphText(source, text)) return;
+    if (!controller_icons::ShowingKeyboard()) prompts::AdaptGlyphText(source, text);
+    if (text.empty()) text = source;
+    for (size_t at = 0; (at = text.find("Xbox", at)) != std::string::npos; at += 2) {
+        const size_t length = text.compare(at, 12, "Xbox console") == 0 ? 12 : 4;
+        text.replace(at, length, "PC");
+    }
+    if (text == source) return;
     if (text.size() >= textCapacity) return;
     static thread_local uint32_t scratch = mem::AllocSystem(textCapacity, 16);
     if (!scratch) return;
@@ -66,15 +79,20 @@ X86_FUNC(sub_0004DDF0) {
         return;
     }
 
+    if (index == 0) {
+        // Only an accepted update can change the decoration of this HUD slot.
+        stealInFirstSlot = R32(stack) == stealPromptCaller;
+    }
+
     auto& prompt = hudPrompts[index];
     prompt.node = 0;
     const auto label = R32(stack + 12);
     const auto icon = R32(stack + 16);
-    if (label && R32(stack + 28) == 0xFFFFFFFF) {
+    if (!controller_icons::ShowingKeyboard() && label && R32(stack + 28) == 0xFFFFFFFF) {
         if (auto control = prompts::ControlFromHudIcon(icon)) {
             auto binding = prompts::KeyboardLabel({Context::Gameplay, *control});
             if (!binding.empty()) {
-                Measurement measurement{prompt, binding};
+                Measurement measurement{prompt, binding, *control};
                 auto* previous = measuring;
                 measuring = &measurement;
                 __imp__sub_0004DDF0(ctx, base);
@@ -107,8 +125,9 @@ X86_FUNC(sub_000F8870) {
     if (!prompt.scratch) prompt.scratch = mem::AllocSystem(textCapacity, 16);
     if (!prompt.scratch) return;
 
-    prompt.text = "[" + binding + "] ";
-    prompt.text.append(label, end);
+    prompt.control = measuring->control;
+    prompt.caption.assign(label, end);
+    prompt.text = "[" + binding + "] " + prompt.caption;
     prompt.node = ctx.esi; // 4DEAA/4DEBC keep the caption TextNode in ESI.
     prompt.localized = localized;
     std::memcpy(base + prompt.scratch, prompt.text.c_str(), prompt.text.size() + 1);
@@ -118,10 +137,24 @@ X86_FUNC(sub_000F8870) {
     kernel::W32(ctx.ebp + 0x14, 0xFFFFFFFF);
 }
 
+uint32_t StealHoldDecoration() {
+    if (!stealInFirstSlot || !controller_icons::ShowingCustomOverlay()) return 0;
+    const auto group = R32(firstInteractionGroup);
+    const auto children = group ? R32(group + 0xB4) : 0;
+    const auto foreground = children ? R32(children + 8) : 0;
+    const auto sprites = foreground ? R32(foreground + 0xA8) : 0;
+    // The prompt's second foreground sprite is interactButtonHold. The
+    // progress animated by 4C210 belongs to interactMidGroup/interactBar.
+    return sprites ? R32(sprites + 4) : 0;
+}
+
 bool GameplayPromptText(uint32_t node, uint32_t localized, std::string& text) {
+    if (controller_icons::ShowingKeyboard()) return false;
     for (const auto& prompt : hudPrompts) {
         if (!prompt.node || node != prompt.node || localized != prompt.localized) continue;
-        text = prompt.text;
+        const auto binding = prompts::KeyboardLabel({Context::Gameplay, prompt.control});
+        if (binding.empty()) return false;
+        text = "[" + binding + "] " + prompt.caption;
         return true;
     }
     return false;
@@ -130,6 +163,10 @@ bool GameplayPromptText(uint32_t node, uint32_t localized, std::string& text) {
 namespace {
 bool s_pagerUnreadActive = false;
 bool s_lastPagerKbm = false;
+
+bool UsePagerTextFallback() {
+    return input::DesktopUsesKeyboardPrompts() && !controller_icons::ShowingKeyboard();
+}
 constexpr uint32_t hudScenePtr = 0x0032FA30;
 constexpr uint32_t pagerUpdateLabelPtr = 0x003306C0;
 constexpr char pagerStartPath[] = "pagerMasterGroup/startGroup";
@@ -142,7 +179,7 @@ void SetHudNodeVisible(X86Context& ctx, uint32_t node, bool visible) {
 }
 
 void UpdatePagerPromptInternal(X86Context& ctx, uint8_t* base) {
-    const bool useKbm = s_pagerUnreadActive && input::DesktopUsesKeyboardPrompts();
+    const bool useKbm = s_pagerUnreadActive && UsePagerTextFallback();
     if (!useKbm && !s_lastPagerKbm) return;
 
     const uint32_t scene = R32(hudScenePtr);
@@ -175,7 +212,7 @@ bool PagerUnreadActive() {
 
 void SyncPagerPrompt(X86Context& ctx, uint8_t* base) {
     if (!s_pagerUnreadActive) return;
-    if (input::DesktopUsesKeyboardPrompts() != s_lastPagerKbm) {
+    if (UsePagerTextFallback() != s_lastPagerKbm) {
         UpdatePagerPromptInternal(ctx, base);
     }
 }

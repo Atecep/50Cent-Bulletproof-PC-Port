@@ -16,6 +16,7 @@ Keep the complete license texts and applicable copyright notices with the source
 | toml++ 3.4.0 | MIT. [toml++ license](https://github.com/marzer/tomlplusplus/blob/v3.4.0/LICENSE) |
 | Zydis 4.1.1 | MIT. [Zydis license](https://github.com/zyantific/zydis/blob/v4.1.1/LICENSE) |
 | Zycore | MIT. Use the notice from the submodule revision selected by Zydis 4.1.1. [Zydis submodule record](https://github.com/zyantific/zydis/tree/v4.1.1/dependencies) |
+| SMAA (Subpixel Morphological Antialiasing) | MIT. Reference `SMAA.hlsl`, `AreaTex.h`, and `SearchTex.h` by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, and Diego Gutierrez (`sdk/linux/runtime/gpu/smaa/`). [SMAA repository](https://github.com/iryoku/smaa) |
 
 ## Portable and platform components
 

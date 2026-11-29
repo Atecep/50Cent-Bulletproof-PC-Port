@@ -9,24 +9,47 @@
 ![120 FPS](https://img.shields.io/badge/120%20FPS-15803d?style=flat-square)
 ![MIT License](https://img.shields.io/badge/MIT%20License-7c3aed?style=flat-square)
 
-Play *50 Cent: Bulletproof* on modern PCs with **4K resolution, up to 120 FPS, widescreen support and mouse and keyboard controls**.
+Play *50 Cent: Bulletproof* on modern PCs with **4K resolution, up to 120 FPS, widescreen support, enhanced graphics and mouse and keyboard controls**.
 
-An unofficial native PC port of the original Xbox game for Windows and Linux, powered by Vulkan. No emulator required.
+An unofficial native PC port of the original Xbox game for Windows and Linux, powered by static recompilation and Vulkan. Designed to preserve the original game while introducing modern PC features and quality-of-life improvements. No emulator required.
 
 ## Features
 
-- **Native PC port:** Available on Windows and Linux.
+### Graphics & Display
+
 - **Vulkan renderer:** High-resolution rendering with adjustable 3D render scale and VSync.
 - **Up to 120 FPS:** Select between 30, 60, 90 and 120 FPS, with game timing adapted for higher frame rates.
 - **Up to 4K:** Eight resolution presets across widescreen (16:9) and classic (4:3) aspect ratios.
-- **Widescreen render:** Corrected widescreen rendering with proper 3D proportions, HUD scaling and positioning.
-- **Mouse and keyboard:** Mouse aiming, adjustable sensitivity, remappable controls and updated input prompts.
-- **Controller support:** Play with an Xbox controller.
-- **Icons:** Switchable Xbox 360 and PlayStation controller button icons.
+- **Widescreen support:** Corrected widescreen rendering with proper 3D proportions, HUD scaling and positioning.
+- **Anisotropic filtering:** Adjustable texture filtering up to 16x.
+- **Anti-aliasing:** Optional SMAA 1x for smoother edges.
+- **Image sharpening:** Adjustable sharpening for improved image clarity.
 - **Display modes:** Windowed, borderless and fullscreen.
-- **Audio and gameplay improvements:** Adapted audio playback, input and gameplay timing for modern PCs.
+
+### Controls & Interface
+
+- **Mouse and keyboard:** Mouse aiming, adjustable sensitivity and remappable controls.
+- **Controller support:** Play with an Xbox controller.
+- **HD input icons:** High-resolution keyboard, mouse, Xbox 360 and PlayStation button prompts.
+- **Adjustable FOV:** Customize the field of view from 80% to 120%.
+- **Hide HUD:** Option to disable the gameplay HUD for a cleaner experience.
+
+### Gameplay & Audio
+
+- **Skip intro movies:** Optional automatic skipping of startup videos.
+- **FMV aspect ratio:** Switch between Original and Fill presentation modes.
+- **Cinematic black borders:** Option to disable black borders during in-engine cutscenes.
+- **Extended corpse duration:** Optional longer corpse persistence while preserving native entity limits.
+- **Enhanced audio compatibility:** Improved DirectSound support, including amplitude and pitch envelopes, audio filtering and 3D sound.
+- **Gameplay timing:** Adapted gameplay and input timing for modern PCs.
+- **Exit confirmation:** Prevent accidental game closures with a confirmation dialog.
+
+### Native PC Experience
+
+- **Native PC port:** Available on Windows and Linux.
 - **Automatic recompilation:** Game code is prepared automatically on first launch.
 - **Portable and offline:** No installer, external compiler or internet connection required to play.
+- **Improved stability:** Runtime fixes, crash diagnostics and automatic log preservation.
 
 ![Gameplay screenshot](docs/images/gameplay.png)
 
@@ -70,7 +93,14 @@ See the [supported disc revision](docs/BUILDING.md#portable-host-without-game-as
 
 The port has been tested through the opening campaign gameplay on Windows and Linux. The full campaign has not yet been validated, and other disc revisions are not currently validated.
 
-Community testing is welcome. Report bugs, installation problems and campaign compatibility through [GitHub Issues](https://github.com/Atecep/50Cent-Bulletproof-PC-Port/issues). For installation issues, include a short, redacted excerpt from `userdata/logs/`. Do not upload game files, generated code or saves.
+Community testing is welcome. Report bugs, crashes, installation problems and campaign compatibility through [GitHub Issues](https://github.com/Atecep/50Cent-Bulletproof-PC-Port/issues).
+
+When reporting a crash, include the relevant log file from `userdata/logs/`:
+
+- `bulletproof.log` — Current session log.
+- `bulletproof.prev.log` — Previous session log.
+
+Remove any personal information before sharing logs. Do not upload original game files, generated code or saves.
 
 [Campaign Compatibility Tracker](docs/CAMPAIGN_COMPATIBILITY.md) · [Known Issues](docs/KNOWN_ISSUES.md)
 

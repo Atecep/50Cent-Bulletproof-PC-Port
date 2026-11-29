@@ -19,6 +19,7 @@
 #include <cmath>
 #include <csignal>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -30,6 +31,7 @@
 #endif
 #include <windows.h>
 #else
+#include "core/crash_signal.h"
 #include <unistd.h>
 #endif
 
@@ -154,9 +156,19 @@ LONG WINAPI WindowsCrashFilter(EXCEPTION_POINTERS* e) {
 }
 #endif
 
-// No minidump on Linux: the guest registers and return addresses go to the
-// log, then the process dies with the signal, as the Windows filter leaves
-// it to the system after writing its dump.
+void TerminateHandler() {
+    if (auto ep = std::current_exception()) {
+        try { std::rethrow_exception(ep); }
+        catch (const std::exception& e) { LOGE("uncaught C++ exception: %s", e.what()); }
+        catch (...) { LOGE("uncaught unknown C++ exception"); }
+    } else {
+        LOGE("std::terminate called without active exception");
+    }
+    logx::Flush();
+    std::abort();
+}
+
+#if defined(_WIN32)
 void CrashHandler(int sig) {
     if (kernel::Thread* t = kernel::Current(); t && t->ctx) {
         LOGE("signal %d on guest thread %X", sig, t->id);
@@ -169,6 +181,7 @@ void CrashHandler(int sig) {
     std::raise(sig);
     _exit(128 + sig);
 }
+#endif
 
 // Window thread only: put the settings' display mode on the SDL window.
 // Visibility is preserved: a window held back for a splash or handover
@@ -330,8 +343,14 @@ bool HandleEvent(const SDL_Event& e) {  // window thread; true: quit
         SDL_SignalSemaphore(req->done);
         return false;
     }
-    if (e.type == SDL_EVENT_QUIT) return true;
-    if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(g_window)) return true;
+    if (e.type == SDL_EVENT_QUIT) {
+        LOGR("app: SDL_EVENT_QUIT received");
+        return true;
+    }
+    if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(g_window)) {
+        LOGR("app: window close requested");
+        return true;
+    }
     // Pixel size / display scale changes refresh the cached drawable size; the
     // Vulkan backend polls it (platform::ClientSize) in ResizeSwapIfNeeded and
     // recreates the swapchain at the new size - on Wayland the swapchain
@@ -395,7 +414,8 @@ std::recursive_mutex& UiLock() {
     return m;
 }
 
-void RequestQuit() {
+void RequestQuit(const char* reason) {
+    LOGR("app: RequestQuit (%s)", reason ? reason : "unspecified");
     SDL_Event event{};
     event.type = SDL_EVENT_QUIT;
     if (!SDL_PushEvent(&event)) LOGE("Could not queue quit event: %s", SDL_GetError());
@@ -500,12 +520,13 @@ int main(int argc, char** argv) {
 #endif
     app::g_argc = argc;
     app::g_argv = argv;
+    std::set_terminate(app::TerminateHandler);
 #if defined(_WIN32)
     SDL_SetMainReady();
     SetUnhandledExceptionFilter(app::WindowsCrashFilter);
     for (int sig : {SIGABRT, SIGSEGV, SIGILL, SIGFPE, SIGTERM}) std::signal(sig, app::CrashHandler);
 #else
-    for (int sig : {SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE}) std::signal(sig, app::CrashHandler);
+    crash_signal::Install();
 #endif
 
     // Verify write permissions for userdata directory
@@ -522,6 +543,9 @@ int main(int argc, char** argv) {
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
     logx::Init((app::UserdataDir() / "logs").string(), log, relaunched);
+#if !defined(_WIN32)
+    crash_signal::log_fd.store(logx::Fd(), std::memory_order_relaxed);
+#endif
     app::Load();
     if (app::kGame.init) app::kGame.init();
     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);

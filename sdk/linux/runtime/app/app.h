@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +16,7 @@ struct Pad;
 namespace app {
 
 enum class DisplayMode : uint32_t { Fullscreen, Borderless, Windowed };
+enum class FmvAspect { Original, Fill };
 
 struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
@@ -22,6 +24,8 @@ struct Settings {
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = 60;           // 0 unlimited
     bool vsync = true;
+    uint32_t sharpening_percent = 0;
+    bool smaa = false;               // SMAA 1x (preset High) on the 3D scene before sharpening
     uint32_t aniso = 0;              // 0 as the game asks
     // the shape the frame is drawn and shown at: auto is the real output aspect, else 4:3, 16:9, 16:10, 21:9 or 32:9
     std::string aspect_ratio = "auto";
@@ -31,6 +35,12 @@ struct Settings {
     std::string hdr = "off";
     uint32_t hdr_paper_white = 200;  // nits the game's white is shown at in HDR
     uint32_t hdr_peak = 0;           // nits nothing goes past in HDR, 0 the display's own maximum
+    bool skip_intro_movies = false;
+    FmvAspect fmv_aspect = FmvAspect::Original;
+    bool cinematic_black_borders = true;
+    uint32_t fov_percent = 100;
+    bool hide_hud = false;
+    bool extended_corpse_duration = false;
 };
 
 Settings& Get();
@@ -41,7 +51,7 @@ void LogSystem();    // the machine and the settings, at a run's start
 void ApplyDisplay();  // any thread
 enum class DisplayApplyResult { Applied, Pending, Failed };
 DisplayApplyResult LastDisplayApply();
-void RequestQuit();    // any thread
+void RequestQuit(const char* reason = nullptr);    // any thread
 struct Mode {
     uint32_t width, height;
 };
@@ -73,6 +83,7 @@ bool Widescreen();
 float AspectWiden();
 // the aspect the frame is presented at: the widened 16:9 on a widescreen output, else 4:3
 float TargetAspect();
+float PresentationAspect();
 
 // HDR output: the settings read each present, so a change shows at once without app::ApplyDisplay
 enum class HdrMode { Off, Auto, On };
@@ -132,8 +143,14 @@ struct Option {  // a setting in the settings file, flag or value
 struct IndexedTextureOverlay {
     bool (*matches)(uint32_t width, uint32_t height, const uint8_t* indices, const uint32_t* palette);
     uint32_t (*variant)();  // 0 = original atlas, non-zero = overlay variant to apply
-    void (*apply)(uint8_t* bgra, uint32_t pitch);
+    void (*apply)(uint8_t* bgra, uint32_t pitch, uint32_t variant);
+    uint32_t (*scale)(uint32_t variant);
 };
+struct ButtonPrompt {
+    std::string binding;
+    float x, y, width, height; // normalized guest framebuffer rectangle
+};
+
 struct GameInfo {
     const wchar_t* title;        // window and splash
     const wchar_t* short_title;  // message boxes
@@ -152,6 +169,8 @@ struct GameInfo {
     void (*window)(void* hwnd);    // the game window is up, before boot
     // window thread, each message after ImGui's; true returns result instead of the host's handling
     bool (*message)(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
+    std::vector<ButtonPrompt> (*take_button_prompts)();
+    void (*draw_button_prompts)(std::span<const ButtonPrompt>);
     void (*ui)(double fps);        // each frame inside the ImGui frame, UiLock held
     void (*pad)(int port, input::Pad& pad);  // a polled pad before the game gets it
     void (*rumble)(int port, uint16_t& left, uint16_t& right);

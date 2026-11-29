@@ -2,8 +2,11 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "gpu/state.h"
+
+namespace app { struct ButtonPrompt; }
 
 namespace gpu {
 
@@ -26,7 +29,8 @@ public:
     virtual void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) = 0;
     virtual void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects_va,
                       uint32_t dst_points_va) = 0;
-    virtual void Present(const Surface& front) = 0;
+    virtual void Sharpen(const Surface& scene, uint32_t percent, bool smaa = false) = 0;
+    virtual void Present(const Surface& front, std::vector<app::ButtonPrompt> prompts) = 0;
     // the CPU is about to touch this resource's memory: write GPU results back first. size: the surface's bytes in
     // guest memory, 0 when unknown; a read-back that would write more than size is refused
     virtual void Sync(uint32_t data_va, uint32_t size) = 0;

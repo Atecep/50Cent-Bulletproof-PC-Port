@@ -13,11 +13,13 @@ int32_t SetEvent(Object&) { std::abort(); }
 namespace logx { void Write(Level, const char*, ...) {} }
 X86_EXTERN_FUNC(sub_0026CF8D);
 X86_EXTERN_FUNC(sub_0026CDA5);
+X86_EXTERN_FUNC(sub_0026CFE9);
+X86_EXTERN_FUNC(sub_0026CFB8);
 static void Check(bool yes, const char* message) {
     if (!yes) { std::cerr << message << '\n'; std::exit(1); }
 }
 int main() {
-    std::array<uint8_t, 0x4000> ram{};
+    std::array<uint8_t, 0x8000> ram{};
     kernel::g_base = ram.data();
     Voice& v = g_voices[0x100];
     v.obj = 0x100;
@@ -134,5 +136,148 @@ int main() {
     Check(!ring.playing && GetCurrentExtrapolatedPos(ring,t0)==200,"stop freezes cursor");
     kernel::W32(ctx.esp+8,1); buf_Pause(ring,kernel::Args{ctx});
     Check(ring.paused,"pause state");
-    std::cout << "PASS: voice state, routing, absolute pitch, bounded smooth clock and safe PCM recycling\n";
+
+    // Independent DSEG_MULTI + DSEG_AMPLITUDE envelopes, pitch EG, DLS2 filter & filter EG, and B0081 GetVoiceProperties.
+    for (auto& [id, voice] : g_voices) voice.playing = false;
+    constexpr uint32_t kDcData = 0x4000, kHfData = 0x5000, kEgDesc = 0x0400, kFltDesc = 0x0480, kPropsOut = 0x0500;
+    for (int i = 0; i < 1024; ++i) {
+        int16_t dc_s = 16384;
+        int16_t hf_s = (i & 1) ? 16384 : -16384;
+        std::memcpy(ram.data() + kDcData + i * 4, &dc_s, 2);
+        std::memcpy(ram.data() + kDcData + i * 4 + 2, &dc_s, 2);
+        std::memcpy(ram.data() + kHfData + i * 4, &hf_s, 2);
+        std::memcpy(ram.data() + kHfData + i * 4 + 2, &hf_s, 2);
+    }
+    Voice& env = g_voices[0x500];
+    env.obj = 0x500; env.tag = 1; env.channels = 2; env.rate = 48000; env.bits = 16; env.align = 4;
+    env.data = kDcData; env.bytes = env.play_len = env.loop_len = 1024 * 4;
+    env.playing = env.looping = true;
+
+    // 1. DSEG_MULTI (sustain=0) must not mute DSEG_AMPLITUDE (A=1, H=1, D=1, S=128, R=1).
+    kernel::W32(kEgDesc + 0x00, 0); kernel::W32(kEgDesc + 0x04, 2);
+    kernel::W32(kEgDesc + 0x08, 0); kernel::W32(kEgDesc + 0x0C, 1); kernel::W32(kEgDesc + 0x10, 0);
+    kernel::W32(kEgDesc + 0x14, 1); kernel::W32(kEgDesc + 0x18, 1); kernel::W32(kEgDesc + 0x1C, 0);
+    kernel::W32(kEgDesc + 0x20, 0); kernel::W32(kEgDesc + 0x24, 0);
+    ctx.esp = 0x3000; kernel::W32(ctx.esp + 4, env.obj); kernel::W32(ctx.esp + 8, kEgDesc);
+    Check(buf_SetEG(env, kernel::Args{ctx}) == 0, "SetEG DSEG_MULTI");
+
+    kernel::W32(kEgDesc + 0x00, 1); kernel::W32(kEgDesc + 0x04, 2);
+    kernel::W32(kEgDesc + 0x08, 0); kernel::W32(kEgDesc + 0x0C, 1); kernel::W32(kEgDesc + 0x10, 1);
+    kernel::W32(kEgDesc + 0x14, 1); kernel::W32(kEgDesc + 0x18, 1); kernel::W32(kEgDesc + 0x1C, 128);
+    Check(buf_SetEG(env, kernel::Args{ctx}) == 0, "SetEG DSEG_AMPLITUDE");
+
+    float mix[512 * 2];
+    Render(mix, 512); Check(std::fabs(mix[0]) < 1e-4f && std::fabs(mix[511 * 2] - 0.5f) < 0.01f, "EG attack ramp");
+    Render(mix, 512); Check(std::fabs(mix[256 * 2] - 0.5f) < 0.01f, "EG hold phase");
+    Render(mix, 512); Check(std::fabs(mix[511 * 2] - 0.251f) < 0.01f, "EG decay to sustain");
+    Render(mix, 512); Check(std::fabs(mix[256 * 2] - 0.251f) < 0.01f, "EG sustain level independent of DSEG_MULTI");
+    kernel::W32(ctx.esp + 16, 1); // DSBSTOPEX_ENVELOPE
+    Check(buf_StopEx(env, kernel::Args{ctx}) == 0 && env.playing, "StopEx with DSBSTOPEX_ENVELOPE enters release");
+    Render(mix, 512); Check(std::fabs(mix[256 * 2] - 0.125f) < 0.01f, "EG release midpoint");
+    Render(mix, 512); Check(!env.playing, "voice stops after release completes");
+
+    // 2. Pitch EG modulation (+127 => ~2x playback rate).
+    env.eg[1].active = false; env.playing = true; env.pos = 0;
+    kernel::W32(kEgDesc + 0x00, 0); kernel::W32(kEgDesc + 0x04, 6); kernel::W32(kEgDesc + 0x1C, 255);
+    kernel::W32(kEgDesc + 0x20, 127); kernel::W32(kEgDesc + 0x24, 0);
+    buf_SetEG(env, kernel::Args{ctx});
+    Render(mix, 512);
+    Check(std::fabs(env.pos - 512.0 * std::exp2(127.0 / 128.0)) < 1.0, "Pitch EG scales playback rate");
+
+    // 3. SetFilter (DLS2 lowpass) + Filter EG modulation.
+    env.data = kHfData; env.pos = 0; env.eg[0].active = false;
+    auto rms = [&](const float* b) {
+        double s = 0; for (int i = 0; i < 512; ++i) s += b[i * 2] * b[i * 2];
+        return std::sqrt(s / 512.0);
+    };
+    kernel::W32(kFltDesc + 0x00, 0); kernel::W32(ctx.esp + 8, kFltDesc);
+    Check(buf_SetFilter(env, kernel::Args{ctx}) == 0, "SetFilter bypass");
+    Render(mix, 512);
+    const double rms_bypass = rms(mix);
+
+    kernel::W32(kFltDesc + 0x00, 1); kernel::W32(kFltDesc + 0x04, uint32_t(-12288)); kernel::W32(kFltDesc + 0x08, 0xB504u);
+    buf_SetFilter(env, kernel::Args{ctx});
+    env.filter.low[0] = env.filter.low[1] = env.filter.band[0] = env.filter.band[1] = 0;
+    Render(mix, 512);
+    const double rms_lp = rms(mix);
+    Check(rms_bypass > 0.49 && rms_lp < rms_bypass * 0.05, "DLS2 lowpass attenuates Nyquist signal");
+
+    kernel::W32(kEgDesc + 0x00, 0); kernel::W32(kEgDesc + 0x04, 6); kernel::W32(kEgDesc + 0x1C, 255);
+    kernel::W32(kEgDesc + 0x20, 0); kernel::W32(kEgDesc + 0x24, 127);
+    kernel::W32(ctx.esp + 8, kEgDesc);
+    buf_SetEG(env, kernel::Args{ctx});
+    env.filter.low[0] = env.filter.low[1] = env.filter.band[0] = env.filter.band[1] = 0;
+    Render(mix, 512);
+    Check(rms(mix) > rms_lp * 1.5, "Filter EG opens cutoff");
+
+    // 4. B0081 stream GetVoiceProperties title binding.
+    ctx.esp = 0x3000; kernel::W32(ctx.esp + 4, env.obj); kernel::W32(ctx.esp + 8, kPropsOut);
+    sub_0026CFE9(ctx, ram.data());
+    Check(ctx.esp == 0x300c && ctx.eax == 0 && kernel::R32(kPropsOut) == 2, "B0081 populates DSVOICEPROPS");
+
+    // A release can straddle a packet boundary. Completed audio reports S_OK,
+    // canceled audio reports E_ABORT and the next packet restarts the envelope.
+    env.playing = false;
+    Voice& stream = g_voices[0x600];
+    stream.obj = 0x600; stream.stream = true; stream.max_packets = 3; stream.callback = 1;
+    stream.channels = 2; stream.rate = 48000; stream.bits = 16; stream.align = 4;
+    auto setStreamEnvelope = [&](uint32_t mode) {
+        ctx.esp = 0x3000;
+        kernel::W32(ctx.esp + 4, stream.obj);
+        kernel::W32(ctx.esp + 8, kEgDesc);
+        kernel::W32(kEgDesc, 1);
+        kernel::W32(kEgDesc + 4, mode);
+        kernel::W32(kEgDesc + 0x18, 1);
+        kernel::W32(kEgDesc + 0x1C, 255);
+        sub_0026CFB8(ctx, ram.data());
+        Check(ctx.eax == 0, "stream envelope title binding");
+        ctx.esp = 0x3000;
+    };
+    auto queuePacket = [&](uint32_t result, uint32_t frames) {
+        constexpr uint32_t packet = 0x800;
+        kernel::W32(ctx.esp + 8, packet);
+        kernel::W32(packet, kDcData);
+        kernel::W32(packet + 4, frames * 4);
+        kernel::W32(packet + 8, result);
+        kernel::W32(packet + 12, result + 4);
+        kernel::W32(packet + 16, result);
+        str_Process(stream, kernel::Args{ctx});
+        Check(kernel::R32(result + 4) == kPacketPending, "new stream packet is pending");
+    };
+    auto checkResult = [&](uint32_t result, uint32_t bytes, uint32_t status) {
+        Check(kernel::R32(result) == bytes && kernel::R32(result + 4) == status,
+              "stream packet byte count and status");
+    };
+    setStreamEnvelope(6);
+    queuePacket(0x820, 512);
+    queuePacket(0x828, 1024);
+    queuePacket(0x830, 1024);
+    setStreamEnvelope(5);
+    Render(mix, 512);
+    Render(mix, 512);
+    Render(mix, 512);
+    checkResult(0x820, 2048, 0);
+    checkResult(0x828, 0, kFlushed);
+    checkResult(0x830, 0, kFlushed);
+    Check(!stream.active && stream.packets.empty() && g_done.size() == 3 &&
+              g_done[0].packet_context == 0x820 && g_done[1].packet_context == 0x828 &&
+              g_done[2].packet_context == 0x830, "release completes callbacks once in queue order");
+    kernel::W32(ctx.esp + 8, 0x838);
+    str_GetStatus(stream, kernel::Args{ctx});
+    Check(kernel::R32(0x838) == 1, "finished stream accepts new packets");
+    queuePacket(0x840, 1024);
+    Render(mix, 512);
+    Check(mix[0] == 0.5f && stream.eg[1].phase == Voice::Envelope::Sustain,
+          "new packet rearms the stream and restores audible playback");
+    setStreamEnvelope(5);
+    Render(mix, 512);
+    Render(mix, 512);
+    checkResult(0x840, 4096, 0);
+    queuePacket(0x848, 1024);
+    setStreamEnvelope(5);
+    Render(mix, 512);
+    Render(mix, 512);
+    checkResult(0x848, 2048, kFlushed);
+
+    std::cout << "PASS: voice state, routing, absolute pitch, bounded smooth clock, envelopes, DLS2 filter and safe PCM recycling\n";
 }

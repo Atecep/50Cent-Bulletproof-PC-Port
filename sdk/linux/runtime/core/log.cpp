@@ -16,6 +16,7 @@ namespace logx {
 
 static std::mutex g_mutex;
 static FILE* g_file = nullptr;
+static int g_fd = -1;
 static std::string g_path;
 static auto g_start = std::chrono::steady_clock::now();
 
@@ -34,8 +35,19 @@ void Init(const std::string& dir, const std::string& prefix, bool append) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (!kVerbose) {
-        g_path = (fs::path(dir) / (prefix + ".log")).string();
-        g_file = std::fopen(g_path.c_str(), append ? "a" : "w");
+        fs::path log_path = fs::path(dir) / (prefix + ".log");
+        if (!append) {
+            fs::path prev_path = fs::path(dir) / (prefix + ".prev.log");
+            fs::rename(log_path, prev_path, ec);
+        }
+        g_path = log_path.string();
+        // Append also covers a failed rotation, preserving the existing log.
+        g_file = std::fopen(g_path.c_str(), "a");
+#if defined(_WIN32)
+        g_fd = g_file ? _fileno(g_file) : -1;
+#else
+        g_fd = g_file ? fileno(g_file) : -1;
+#endif
         return;
     }
     std::vector<std::pair<int, fs::path>> runs;
@@ -47,12 +59,19 @@ void Init(const std::string& dir, const std::string& prefix, bool append) {
     std::snprintf(name, sizeof(name), "%s_%03d.log", prefix.c_str(), runs.empty() ? 1 : runs.back().first + 1);
     g_path = (fs::path(dir) / name).string();
     g_file = std::fopen(g_path.c_str(), "w");
+#if defined(_WIN32)
+    g_fd = g_file ? _fileno(g_file) : -1;
+#else
+    g_fd = g_file ? fileno(g_file) : -1;
+    if (g_file) std::setvbuf(g_file, nullptr, _IOLBF, 0);
+#endif
 }
 
 const std::string& Path() { return g_path; }
+int Fd() { return g_fd; }
 
 void Write(Level lv, const char* fmt, ...) {
-    if (!kVerbose && lv < Level::Error) return;
+    if (!kVerbose && lv < Level::Warn) return;
     char msg[4096];
     va_list ap;
     va_start(ap, fmt);

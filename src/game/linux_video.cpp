@@ -1,9 +1,13 @@
 // Bindings established from this image's original player bodies.
 // Original acquire/release, MPEG references and stack cleanup are preserved.
 #if defined(__linux__) || defined(XBE_VK_TARGET)
+#include "app/app.h"
 #include "core/video_trace.h"
 #include "xdk/hle.h"
 #include "kernel/memory.h"
+
+#include <algorithm>
+#include <cmath>
 #include "video_frame_snapshot.h"
 using kernel::R32;
 namespace {
@@ -15,6 +19,58 @@ bool ReadableFrame(uint32_t address, uint32_t bytes) {
     return true;
 }
 }
+
+X86_EXTERN_FUNC(__imp__sub_000882E0);
+X86_FUNC(sub_000882E0) {
+    // This player also serves the credits and the idle title teaser. The
+    // boot flag is cleared when the player first enters the title menu.
+    const auto caller = R32(ctx.esp);
+    constexpr uint32_t firstTitleVisit = 0x002FBAB4;
+    if (app::Get().skip_intro_movies &&
+        (caller == 0x88716 || caller == 0x88724 || caller == 0x88732 ||
+         caller == 0x88740 || caller == 0x8874E ||
+         (caller == 0x885C5 && base[firstTitleVisit]))) {
+        ctx.eax = 0;
+        ctx.esp += 12; // thiscall, two stack arguments
+        return;
+    }
+    __imp__sub_000882E0(ctx, base);
+}
+
+X86_EXTERN_FUNC(__imp__sub_0011AB20);
+X86_FUNC(sub_0011AB20) {
+    const auto caller = R32(ctx.esp);
+    if (caller == 0x1064D6 || caller == 0x10671C) {
+        // Only the fullscreen player's movie quad, including its fade-out.
+        // The movies are framed for a 4:3 display. In Fill, raster clipping
+        // crops the overhanging rows while the movie's UVs stay intact.
+        constexpr float movieAspect = 4.0f / 3.0f;
+        const float outputRatio = app::PresentationAspect() / movieAspect;
+        const bool fill = app::Get().fmv_aspect == app::FmvAspect::Fill;
+        const uint32_t width = R32(0x00349460);
+        const uint32_t height = R32(0x00349464);
+        if (width && height) {
+            const float scaleX = fill ? std::max(1.0f, 1.0f / outputRatio)
+                                      : std::min(1.0f, 1.0f / outputRatio);
+            const float scaleY = fill ? std::max(1.0f, outputRatio)
+                                      : std::min(1.0f, outputRatio);
+            const auto drawWidth = int32_t(std::lround(width * scaleX));
+            const auto drawHeight = int32_t(std::lround(height * scaleY));
+            const uint32_t rect = ctx.esp + 8;
+            uint32_t original[4];
+            for (unsigned i = 0; i < 4; ++i) original[i] = R32(rect + i * 4);
+            kernel::W32(rect, uint32_t((int32_t(width) - drawWidth) / 2));
+            kernel::W32(rect + 4, uint32_t((int32_t(height) - drawHeight) / 2));
+            kernel::W32(rect + 8, uint32_t(drawWidth));
+            kernel::W32(rect + 12, uint32_t(drawHeight));
+            __imp__sub_0011AB20(ctx, base);
+            for (unsigned i = 0; i < 4; ++i) kernel::W32(rect + i * 4, original[i]);
+            return;
+        }
+    }
+    __imp__sub_0011AB20(ctx, base);
+}
+
 X86_EXTERN_FUNC(__imp__sub_0014B960);
 X86_EXTERN_FUNC(__imp__sub_0014B3E0);
 X86_EXTERN_FUNC(__imp__sub_0014C580);

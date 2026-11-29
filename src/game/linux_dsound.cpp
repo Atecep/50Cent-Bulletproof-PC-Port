@@ -45,6 +45,34 @@ X86_FUNC(sub_0026CFA9) {
     kernel::Return(ctx, dsound::SetLFO(kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 8)), 2);
 }
 
+// stdcall(IDirectSound*, LPDSSTREAMDESC, LPDIRECTSOUNDSTREAM*, LPUNKNOWN), ret 16.
+// IDirectSound::CreateSoundStream (xtlid 0xB003B): route to host NewStream instead of console CDirectSoundStream.
+X86_FUNC(sub_0026E600) {
+    (void)base;
+    kernel::Return(ctx, dsound::CreateStream(kernel::R32(ctx.esp + 8), kernel::R32(ctx.esp + 12)), 4);
+}
+
+// stdcall(CDirectSoundStream*, const FLOAT*, DWORD, BOOL), ret 16.
+// CDirectSoundStream::SetRolloffCurve (xtlid 0xB0080): avoids null deref at stream+0x24.
+X86_FUNC(sub_0026CFD1) {
+    (void)base;
+    kernel::Return(ctx, dsound::SetRolloffCurve(kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 8), kernel::R32(ctx.esp + 12)), 4);
+}
+
+// stdcall(CDirectSoundStream*, DSVOICEPROPS*), ret 8.
+// CDirectSoundStream::GetVoiceProperties (xtlid 0xB0081): populates DSVOICEPROPS for streams.
+X86_FUNC(sub_0026CFE9) {
+    (void)base;
+    kernel::Return(ctx, dsound::GetVoiceProperties(kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 8)), 2);
+}
+
+// stdcall(CDirectSoundStream*, LPDIRECTSOUNDBUFFER), ret 8.
+// CDirectSoundStream::SetOutputBuffer (xtlid 0xB0098): avoids null deref at stream+0x14 in sub_0026D4E5.
+X86_FUNC(sub_0026D84A) {
+    (void)base;
+    kernel::Return(ctx, dsound::SetOutputBuffer(kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 8)), 2);
+}
+
 // Safe fallback for internal guest voice register pitch setter.
 // [esp+4] = obj (CDirectSoundBuffer or CDirectSoundVoiceBuffer)
 // [esp+8] = val
@@ -227,6 +255,12 @@ X86_EXTERN_FUNC(__imp__sub_0026F32A);
 X86_EXTERN_FUNC(__imp__sub_0026EAFC);
 X86_EXTERN_FUNC(__imp__sub_0026EB07);
 void BulletproofLinuxLoaded() {
+    static constexpr uint32_t kGameHooks[] = {
+        0x0026CF8D, 0x0026CF71, 0x0026CF55, 0x0026CDA5,
+        0x0026CFAE, 0x0026CDC1, 0x0026CFA9, 0x0026E600,
+        0x0026CFD1, 0x0026CFE9, 0x0026D84A,
+    };
+    for (uint32_t va : kGameHooks) dsound::RegisterGameHook(va);
     X86Context ctx{};
     __imp__sub_0026F32A(ctx, kernel::g_base);
     __imp__sub_0026EAFC(ctx, kernel::g_base);

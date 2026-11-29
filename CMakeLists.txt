@@ -1,11 +1,18 @@
 # 50 Cent: Bulletproof – PC Port
 
 cmake_minimum_required(VERSION 3.25)
-project(Bulletproof VERSION 0.8.1 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
+project(Bulletproof VERSION 0.8.2 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
 
 set(BULLETPROOF_PUBLIC_NAME "50 Cent: Bulletproof – PC Port")
 configure_file(src/common/bulletproof_metadata.h.in bulletproof_metadata.h @ONLY)
 set_property(SOURCE src/common/game_info.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/smaa/SMAA.hlsl")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/smaa/SMAA.hlsl" _SMAA_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _SMAA_BYTES "${_SMAA_HEX}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/smaa_hlsl.h"
+    "#pragma once\ninline constexpr unsigned char kSmaaReferenceHlslBytes[] = {${_SMAA_BYTES}0x00};\n")
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/vulkan.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -58,8 +65,11 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND XBE_LINUX_PORTABLE_EXPERIMENT) OR XBE
 endif()
 
 set(controller_overlays
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/buttons_PlayStation_overlay.png"
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/buttons_Xbox360_overlay.png")
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/buttons_PlayStation_overlay_4x.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/buttons_Xbox360_overlay_4x.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/buttons_KeyboardMouse_4x.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/LiberationSans-Bold.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/controller/LiberationSans-OFL.txt")
 foreach(target IN ITEMS Bulletproof Bulletproof_portable)
     if(TARGET ${target})
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${controller_overlays})
@@ -88,6 +98,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(native_menu_state_test tests/native_menu_state.cpp)
         target_include_directories(native_menu_state_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
         add_test(NAME native_menu_state COMMAND native_menu_state_test)
+
+        add_executable(crash_log_test tests/crash_log.cpp "${SDK}/linux/runtime/core/log.cpp")
+        target_include_directories(crash_log_test PRIVATE "${SDK}/linux/runtime")
+        target_compile_definitions(crash_log_test PRIVATE NDEBUG)
+        target_link_libraries(crash_log_test PRIVATE pthread)
+        add_test(NAME crash_log COMMAND crash_log_test)
 
         add_executable(stair_contact_test tests/stair_contact_test.cpp)
         target_include_directories(stair_contact_test PRIVATE src)

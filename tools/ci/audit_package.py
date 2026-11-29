@@ -15,10 +15,16 @@ FREESTANDING = {"cmath", "cstdint", "cstring", "limits", "type_traits"}
 CRT = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 IMPORTS = {"xbe-vcruntime.lib", "xbe-ucrt-heap.lib", "xbe-ucrt-math.lib"}
 CONTROLLER_OVERLAYS = {
-    "resources/controller/buttons_PlayStation_overlay.png":
-        "b51ce8e304719b8406d29262886fb437baa20742dfc3e78dc72aab81b8e54e26",
-    "resources/controller/buttons_Xbox360_overlay.png":
-        "b9e052fae9a0302bb94980457d6530daa9aae35f582a021111c820d5cd73efb8",
+    "resources/controller/LiberationSans-Bold.ttf":
+        "769673c4355020b1e28a14c366a152da410ab6b16239fe883ebc35b73624835b",
+    "resources/controller/LiberationSans-OFL.txt":
+        "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b",
+    "resources/controller/buttons_KeyboardMouse_4x.png":
+        "d414951f670d11828ca94b3d133d9fcc95b288fbbe70e1f10c1b92397f9a1334",
+    "resources/controller/buttons_PlayStation_overlay_4x.png":
+        "426b3a944a24a4f985c0b622b2ffbaee9e1e36c6153f5ea311a4470bcc10079e",
+    "resources/controller/buttons_Xbox360_overlay_4x.png":
+        "0ce0ec9ad9246677306d78cbad0bab439a5b080e2739b427bd35c29cff32f7b0",
 }
 WINDOWS_SYSTEM = set("""
     advapi32 bcrypt bcryptprimitives cfgmgr32 combase comdlg32 crypt32 dbghelp dwmapi
@@ -28,8 +34,8 @@ WINDOWS_SYSTEM = set("""
 """.split())
 
 def verify_controller_overlay(name, content):
-    png = content.read(65537)
-    if hashlib.sha256(png).hexdigest() != CONTROLLER_OVERLAYS[name]:
+    resource = content.read(1024 * 1024 + 1)
+    if hashlib.sha256(resource).hexdigest() != CONTROLLER_OVERLAYS[name]:
         raise ValueError(f"Unexpected controller overlay contents: {name}")
 
 

@@ -71,7 +71,10 @@ void Load() {
     s.render_percent = t["render_percent"].value_or(s.render_percent);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
-    s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
+    const auto aniso = t["anisotropic_filtering"].value_or(0u);
+    s.aniso = aniso == 2 || aniso == 4 || aniso == 8 || aniso == 16 ? aniso : 0;
+    s.sharpening_percent = (std::min(100u, t["sharpening_percent"].value_or(0u)) + 5) / 10 * 10;
+    s.smaa = t["anti_aliasing"].value_or(std::string_view("off")) == "smaa";
     std::string aspect = t["aspect_ratio"].value_or(s.aspect_ratio);
     for (const NamedAspect& a : kAspects)
         if (aspect == a.key) s.aspect_ratio = aspect;
@@ -83,6 +86,14 @@ void Load() {
         if (hdr == m) s.hdr = hdr;
     s.hdr_paper_white = t["hdr_paper_white"].value_or(s.hdr_paper_white);
     s.hdr_peak = t["hdr_peak"].value_or(s.hdr_peak);
+    s.skip_intro_movies = t["skip_intro_movies"].value_or(false);
+    s.fmv_aspect = t["fmv_aspect_ratio"].value_or(std::string_view("original")) == "fill"
+                       ? FmvAspect::Fill : FmvAspect::Original;
+    s.cinematic_black_borders = t["cinematic_black_borders"].value_or(true);
+    const uint32_t raw_fov = t["fov_percent"].value_or(s.fov_percent);
+    s.fov_percent = std::clamp((raw_fov + 2) / 5 * 5, 80u, 120u);
+    s.hide_hud = t["hide_hud"].value_or(false);
+    s.extended_corpse_duration = t["corpse_duration"].value_or(std::string_view("default")) == "extended";
     for (const Option& o : kGame.options) {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
         else *o.value = t[o.key].value_or(*o.value);
@@ -101,12 +112,20 @@ toml::table Table() {
                   {"fps_cap", int64_t(s.fps_cap)},
                   {"vsync", s.vsync},
                   {"anisotropic_filtering", int64_t(s.aniso)},
+                  {"sharpening_percent", int64_t(s.sharpening_percent)},
+                  {"anti_aliasing", s.smaa ? "smaa" : "off"},
                   {"aspect_ratio", s.aspect_ratio},
                   {"ultrawide", s.ultrawide},
                   {"join_ip", s.join_ip},
                   {"hdr", s.hdr},
                   {"hdr_paper_white", int64_t(s.hdr_paper_white)},
-                  {"hdr_peak", int64_t(s.hdr_peak)}};
+                  {"hdr_peak", int64_t(s.hdr_peak)},
+                  {"skip_intro_movies", s.skip_intro_movies},
+                  {"fmv_aspect_ratio", s.fmv_aspect == FmvAspect::Fill ? "fill" : "original"},
+                  {"cinematic_black_borders", s.cinematic_black_borders},
+                  {"fov_percent", int64_t(s.fov_percent)},
+                  {"hide_hud", s.hide_hud},
+                  {"corpse_duration", s.extended_corpse_duration ? "extended" : "default"}};
     for (const Option& o : kGame.options) {
         if (o.flag) t.insert(o.key, *o.flag);
         else t.insert(o.key, int64_t(*o.value));
@@ -232,6 +251,13 @@ bool Widescreen() { return Shaped().wide; }
 float AspectWiden() { return Shaped().widen; }
 
 float TargetAspect() { return Shaped().target; }
+
+float PresentationAspect() {
+    if (const auto chosen = ChosenAspect()) return kAspects[chosen].aspect;
+    const float host = HostAspect();
+    if (host > 0.0f) return host;
+    return Widescreen() ? 16.0f / 9.0f : 4.0f / 3.0f;
+}
 
 float HostAspect() {
     // Widening needs title-specific projection validation. Preserve the guest aspect.

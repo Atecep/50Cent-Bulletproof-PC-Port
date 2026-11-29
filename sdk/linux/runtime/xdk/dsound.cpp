@@ -84,6 +84,10 @@ X86Func* Find(uint32_t guest);
 #define SYM_IDirectSoundBuffer_PlayEx FFFFFF0D
 #define HAS_IDirectSoundBuffer_PlayEx 0
 #endif
+#ifndef SYM_IDirectSoundBuffer_SetEG
+#define SYM_IDirectSoundBuffer_SetEG FFFFFF0E
+#define HAS_IDirectSoundBuffer_SetEG 0
+#endif
 namespace {
 
 constexpr uint32_t kStreamVtable = SYM(DSound_StreamVtable);  // CDirectSoundStream XMediaObject vtable
@@ -129,6 +133,32 @@ struct Voice {
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    // envelope generators: [0] = DSEG_MULTI (pitch/filter), [1] = DSEG_AMPLITUDE (volume/release)
+    struct Envelope {
+        enum Phase : uint8_t { Off = 0, Delay, Attack, Hold, Decay, Sustain, Release, Done };
+        bool active = false;
+        uint32_t mode = 0;       // 0 = disabled, 1..6 = DSEG_MODE_*
+        uint32_t delay = 0;      // MCPX ticks (512 samples @ 48 kHz each)
+        uint32_t attack = 0;
+        uint32_t hold = 0;
+        uint32_t decay = 0;
+        uint32_t release = 0;
+        float sustain = 1.0f;
+        int8_t pitch_scale = 0;
+        int8_t filter_cutoff = 0;
+        Phase phase = Off;
+        double phase_samples = 0.0;
+        float level = 1.0f;
+        float release_start = 1.0f;
+    } eg[2];
+    // DLS2 2-pole Chamberlin SVF filter
+    struct Filter {
+        bool active = false;
+        int16_t fc = 0;      // 4.12 fixed-point log2(2*sin(pi*f/48000))
+        float q = 0.707f;    // damping 1/Q
+        float low[2] = {};
+        float band[2] = {};
+    } filter;
     // ADPCM block cache
     int64_t block = -1;
     int16_t decoded[65 * 8];
@@ -288,6 +318,29 @@ void Deactivate(Voice& v) {
     if (v.active) v.active = v.paused = v.ending = false;
 }
 
+void CompletePlayedPackets(Voice& v) {
+    while (!v.packets.empty()) {
+        const uint32_t frames = FramesOf(v, v.packets.front().size);
+        if (v.pos < frames) break;
+        Packet pk = v.packets.front();
+        v.packets.pop_front();
+        v.pos -= frames;
+        Complete(v, pk, 0);
+    }
+}
+
+void FinishStreamEnvelope(Voice& v) {
+    // A packet ending exactly at the release boundary is a normal completion.
+    // Cancel the unplayed remainder via the usual mixer completion queue.
+    CompletePlayedPackets(v);
+    if (!v.packets.empty()) v.packets.front().used = BytesOf(v, uint32_t(v.pos));
+    for (auto& pk : v.packets) Complete(v, pk, kFlushed);
+    v.packets.clear();
+    v.pos = 0;
+    v.block = -1;
+    Deactivate(v);
+}
+
 double GetCurrentExtrapolatedPos(const Voice& v, std::chrono::steady_clock::time_point now) {
     if (v.stream || !v.playing || v.paused || v.sync) {
         return v.pos;
@@ -331,6 +384,185 @@ void ResetPlaybackClock(Voice& v, std::chrono::steady_clock::time_point now) {
     v.last_render_time = now;
 }
 
+Voice::Envelope::Phase InitialEnvelopePhase(uint32_t mode) {
+    switch (mode) {
+    case 1: return Voice::Envelope::Delay;
+    case 2: return Voice::Envelope::Attack;
+    case 3: return Voice::Envelope::Hold;
+    case 4: return Voice::Envelope::Decay;
+    case 5: return Voice::Envelope::Release;
+    case 6: return Voice::Envelope::Sustain;
+    default: return Voice::Envelope::Off;
+    }
+}
+
+void StartEnvelopePhase(Voice::Envelope& eg, Voice::Envelope::Phase phase) {
+    eg.phase = phase;
+    eg.phase_samples = 0.0;
+    switch (phase) {
+    case Voice::Envelope::Delay:
+    case Voice::Envelope::Attack:
+        eg.level = 0.0f;
+        break;
+    case Voice::Envelope::Hold:
+    case Voice::Envelope::Decay:
+        eg.level = 1.0f;
+        break;
+    case Voice::Envelope::Sustain:
+        eg.level = eg.sustain;
+        break;
+    case Voice::Envelope::Release:
+        eg.release_start = eg.level;
+        break;
+    case Voice::Envelope::Done:
+    case Voice::Envelope::Off:
+        eg.level = phase == Voice::Envelope::Off ? 1.0f : 0.0f;
+        break;
+    }
+}
+
+void ResetEnvelopeForPlay(Voice& v) {
+    for (auto& e : v.eg) {
+        if (e.active) StartEnvelopePhase(e, InitialEnvelopePhase(e.mode));
+    }
+    v.filter.low[0] = v.filter.low[1] = 0.0f;
+    v.filter.band[0] = v.filter.band[1] = 0.0f;
+}
+
+float StepEnvelope(Voice::Envelope& eg) {
+    if (!eg.active) return 1.0f;
+    const double tick_samples = 512.0 * (double(audio::kRate) / 48000.0);
+    for (int guard = 0; guard < 6; ++guard) {
+        switch (eg.phase) {
+        case Voice::Envelope::Delay: {
+            const double dur = eg.delay * tick_samples;
+            if (eg.phase_samples < dur) {
+                eg.level = 0.0f;
+                eg.phase_samples += 1.0;
+                return eg.level;
+            }
+            StartEnvelopePhase(eg, Voice::Envelope::Attack);
+            break;
+        }
+        case Voice::Envelope::Attack: {
+            const double dur = eg.attack * tick_samples;
+            if (dur > 0.0 && eg.phase_samples < dur) {
+                eg.level = float(eg.phase_samples / dur);
+                eg.phase_samples += 1.0;
+                return eg.level;
+            }
+            StartEnvelopePhase(eg, Voice::Envelope::Hold);
+            break;
+        }
+        case Voice::Envelope::Hold: {
+            const double dur = eg.hold * tick_samples;
+            if (eg.phase_samples < dur) {
+                eg.level = 1.0f;
+                eg.phase_samples += 1.0;
+                return eg.level;
+            }
+            StartEnvelopePhase(eg, Voice::Envelope::Decay);
+            break;
+        }
+        case Voice::Envelope::Decay: {
+            const double dur = eg.decay * tick_samples;
+            if (dur > 0.0 && eg.phase_samples < dur) {
+                const float t = float(eg.phase_samples / dur);
+                eg.level = 1.0f + (eg.sustain - 1.0f) * t;
+                eg.phase_samples += 1.0;
+                return eg.level;
+            }
+            StartEnvelopePhase(eg, Voice::Envelope::Sustain);
+            break;
+        }
+        case Voice::Envelope::Sustain:
+            eg.level = eg.sustain;
+            return eg.level;
+        case Voice::Envelope::Release: {
+            const double dur = eg.release * tick_samples;
+            if (dur > 0.0 && eg.phase_samples < dur) {
+                const float t = float(eg.phase_samples / dur);
+                eg.level = eg.release_start * (1.0f - t);
+                eg.phase_samples += 1.0;
+                return eg.level;
+            }
+            StartEnvelopePhase(eg, Voice::Envelope::Done);
+            return 0.0f;
+        }
+        case Voice::Envelope::Done:
+            return 0.0f;
+        case Voice::Envelope::Off:
+        default:
+            return 1.0f;
+        }
+    }
+    return eg.level;
+}
+
+uint32_t ApplyEnvelopeDesc(Voice& v, uint32_t desc) {
+    if (!desc) return 0x80070057u;
+    const uint32_t eg_type = R32(desc + 0x00);
+    const uint32_t mode = R32(desc + 0x04);
+    if (eg_type > 1) return 0x80070057u;
+    auto& e = v.eg[eg_type];
+    if (mode == 0) {
+        e.active = false;
+        e.mode = 0;
+        e.pitch_scale = 0;
+        e.filter_cutoff = 0;
+        e.phase = Voice::Envelope::Off;
+        e.level = eg_type == 1 ? 1.0f : 0.0f;
+        return 0;
+    }
+    if (mode > 6) return 0x80070057u;
+    e.delay = R32(desc + 0x08) & 0xFFFu;
+    e.attack = R32(desc + 0x0C) & 0xFFFu;
+    e.hold = R32(desc + 0x10) & 0xFFFu;
+    e.decay = R32(desc + 0x14) & 0xFFFu;
+    e.release = R32(desc + 0x18) & 0xFFFu;
+    e.sustain = std::clamp<uint32_t>(R32(desc + 0x1C), 0, 255) / 255.0f;
+    e.pitch_scale = eg_type == 0 ? static_cast<int8_t>(R32(desc + 0x20) & 0xFFu) : 0;
+    e.filter_cutoff = eg_type == 0 ? static_cast<int8_t>(R32(desc + 0x24) & 0xFFu) : 0;
+    e.active = true;
+    if (mode == 5) {
+        StartEnvelopePhase(e, Voice::Envelope::Release);
+    } else {
+        e.mode = mode;
+        StartEnvelopePhase(e, InitialEnvelopePhase(mode));
+    }
+    return 0;
+}
+
+uint32_t ApplyFilterDesc(Voice& v, uint32_t desc) {
+    if (!desc) return 0x80070057u;
+    const uint32_t mode = R32(desc + 0x00);
+    if (mode == 0) {
+        v.filter.active = false;
+        return 0;
+    }
+    if (mode != 1) {
+        LOG_FIRST(4, "dsound: unsupported filter mode %u (bypassing)", mode);
+        v.filter.active = false;
+        return 0;
+    }
+    v.filter.fc = static_cast<int16_t>(R32(desc + 0x04) & 0xFFFFu);
+    const uint16_t q_raw = static_cast<uint16_t>(R32(desc + 0x08) & 0xFFFFu);
+    v.filter.q = q_raw ? std::clamp(float(q_raw) / 65535.0f, 0.05f, 1.5f) : 0.707f;
+    v.filter.active = true;
+    return 0;
+}
+
+float StepSvf(Voice::Filter& flt, int ch, float in, float f_coeff) {
+    // 2x oversampled Chamberlin SVF for stability across the full MCPX cutoff range.
+    const float fh = std::clamp(f_coeff * 0.5f, 0.0005f, 0.9f);
+    for (int sub = 0; sub < 2; ++sub) {
+        flt.low[ch] += fh * flt.band[ch];
+        const float high = in - flt.low[ch] - flt.q * flt.band[ch];
+        flt.band[ch] += fh * high;
+    }
+    return flt.low[ch];
+}
+
 void Render(float* out, uint32_t frames) {
     std::memset(out, 0, frames * 2 * sizeof(float));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -338,25 +570,35 @@ void Render(float* out, uint32_t frames) {
     auto* capture = audio_capture::Enabled() ? &audio_capture::Get() : nullptr;
     if (capture) { capture->count = frames; capture->source.resize(frames*2); }
     for (auto& [obj, v] : g_voices) {
-        if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        if (v.paused || v.sync || (v.stream ? !v.active : !v.playing)) continue;
         float g[2][2];
         Levels(v, g);
         if (capture) { capture->Voice(v,g); std::fill(capture->source.begin(),capture->source.end(),0.f); }
         uint32_t base = v.data + v.play_start;
-        double step = double(v.freq ? v.freq : v.rate) / audio::kRate;
+        const double base_step = double(v.freq ? v.freq : v.rate) / audio::kRate;
+        double last_step = base_step;
         uint32_t produced = 0;
         for (uint32_t i = 0; i < frames; i++) {
+            const float multi_val = v.eg[0].active ? StepEnvelope(v.eg[0]) : 0.0f;
+            const float amp_gain = v.eg[1].active ? StepEnvelope(v.eg[1]) : 1.0f;
+            if (v.eg[1].active && v.eg[1].phase == Voice::Envelope::Done) {
+                if (v.stream) {
+                    FinishStreamEnvelope(v);
+                } else {
+                    v.playing = false;
+                    v.pos = 0;
+                }
+                break;
+            }
+            const double pitch_mod = (v.eg[0].active && v.eg[0].pitch_scale != 0)
+                ? std::exp2(double(v.eg[0].pitch_scale) / 128.0 * double(multi_val))
+                : 1.0;
+            const double step = base_step * pitch_mod;
             uint32_t f = uint32_t(v.pos);
             float a, b, a1, b1;  // this frame and the next, interpolated between
             if (v.stream) {
-                while (!v.packets.empty() && f >= FramesOf(v, v.packets.front().size)) {
-                    Packet pk = v.packets.front();
-                    v.packets.pop_front();
-                    pk.used = pk.size;
-                    Complete(v, pk, 0);
-                    v.pos -= FramesOf(v, pk.size);
-                    f = uint32_t(v.pos);
-                }
+                CompletePlayedPackets(v);
+                f = uint32_t(v.pos);
                 if (v.packets.empty()) {
                     v.pos = 0;
                     if (v.ending) Deactivate(v);
@@ -397,17 +639,26 @@ void Render(float* out, uint32_t frames) {
             float t = float(v.pos - f);
             a += (a1 - a) * t;
             b += (b1 - b) * t;
+            if (v.filter.active || (v.eg[0].active && v.eg[0].filter_cutoff != 0)) {
+                const float env_fc = v.eg[0].active ? (float(v.eg[0].filter_cutoff) * 32.0f * multi_val) : 0.0f;
+                const float f_coeff = std::exp2((float(v.filter.fc) + env_fc) / 4096.0f) * (48000.0f / float(audio::kRate));
+                a = StepSvf(v.filter, 0, a, f_coeff);
+                b = StepSvf(v.filter, 1, b, f_coeff);
+            }
+            a *= amp_gain;
+            b *= amp_gain;
             if (capture) { capture->source[i*2]=a; capture->source[i*2+1]=b; }
             out[i * 2] += a * g[0][0] + b * g[1][0];
             out[i * 2 + 1] += a * g[0][1] + b * g[1][1];
             v.pos += step;
+            last_step = step;
             ++produced;
         }
         if (!v.stream) {
-            v.rendered_since_start += produced*step;
+            v.rendered_since_start += produced * last_step;
             const auto* pull = audio::current_pull;
             const uint32_t queued = pull ? pull->queued_frames + pull->generated_frames : 0;
-            const double ahead = std::min(v.rendered_since_start, (queued+produced)*step);
+            const double ahead = std::min(v.rendered_since_start, (queued + produced) * last_step);
             v.last_render_pos = v.clock_origin + v.rendered_since_start - ahead;
             v.last_render_span = ahead;
             v.last_render_rate = v.freq ? v.freq : v.rate;
@@ -539,6 +790,8 @@ float F32(uint32_t v) {
 // device
 
 // DSOUND objects are the host's; .XTLID names linked exports that would still run console code on them
+static std::vector<uint32_t> g_game_hooks;
+
 static void AuditExports() {
     static const uint32_t handled[] = {
         SYM(DirectSoundCreate), SYM(IDirectSound_Release), SYM(DirectSoundUseFullHRTF), SYM(DirectSoundUseLightHRTF),
@@ -556,7 +809,7 @@ static void AuditExports() {
         SYM(IDirectSoundBuffer_Play), SYM(IDirectSoundBuffer_PlayEx), SYM(IDirectSoundBuffer_Stop), SYM(IDirectSoundBuffer_Pause), SYM(IDirectSoundBuffer_SetLoopRegion),
         SYM(IDirectSoundBuffer_GetStatus), SYM(IDirectSoundBuffer_GetCurrentPosition), SYM(IDirectSoundBuffer_SetCurrentPosition),
         SYM(IDirectSoundBuffer_Lock), SYM(IDirectSoundBuffer_SetVolume), SYM(IDirectSoundBuffer_SetFrequency),
-        SYM(IDirectSoundBuffer_SetFilter), SYM(IDirectSoundBuffer_SetHeadroom), SYM(IDirectSoundBuffer_SetMixBinVolumes),
+        SYM(IDirectSoundBuffer_SetFilter), SYM(IDirectSoundBuffer_SetEG), SYM(IDirectSoundBuffer_SetHeadroom), SYM(IDirectSoundBuffer_SetMixBinVolumes),
         SYM(IDirectSoundBuffer_SetMixBins), SYM(IDirectSoundBuffer_SetMaxDistance), SYM(IDirectSoundBuffer_SetMinDistance),
         SYM(IDirectSoundBuffer_SetPosition), SYM(IDirectSoundBuffer_SetVelocity), SYM(IDirectSoundBuffer_SetI3DL2Source),
         SYM(DirectSoundCreateStream), SYM(CDirectSoundStream_AddRef), SYM(CDirectSoundStream_SetFormat),
@@ -567,6 +820,10 @@ static void AuditExports() {
         SYM(CDirectSoundStream_SetMixBinVolumes), SYM(CDirectSoundStream_SetMixBins), SYM(CDirectSoundStream_SetMaxDistance),
         SYM(CDirectSoundStream_SetMinDistance), SYM(CDirectSoundStream_SetPosition), SYM(CDirectSoundStream_SetVelocity),
         SYM(CDirectSoundStream_SetI3DL2Source), SYM(IDirectSoundStream_SetEG)};
+    size_t runtime_count = 0;
+    size_t game_count = 0;
+    size_t original_count = 0;
+    std::string game_hooked;
     std::string left;
     // the library's own section: the WMA decoder shares the export ids and touches no DSOUND object
     uint32_t lo = 0, hi = 0;
@@ -576,14 +833,26 @@ static void AuditExports() {
         for (uint32_t o = 0; s.name == ".XTLID" && o + 8 <= std::min(s.vsize, s.rsize); o += 8) {
             uint32_t id = g_image->U32(s.raw + o), va = g_image->U32(s.raw + o + 4);
             auto done = [&](uint32_t f) { return std::find(std::begin(handled), std::end(handled), f) != std::end(handled); };
-            // a jmp to a host version is covered by it
-            if (id >> 16 != 0xB || va < lo || va >= hi || !dispatch::Find(va) || done(va) ||  // 0xB: DSOUND's library id
-                (G<uint8_t>(va) == 0xE9 && done(va + 5 + R32(va + 1))))
+            auto game_hook = [&](uint32_t f) { return std::find(g_game_hooks.begin(), g_game_hooks.end(), f) != g_game_hooks.end(); };
+            auto match = [&](auto&& pred) { return pred(va) || (G<uint8_t>(va) == 0xE9 && pred(va + 5 + R32(va + 1))); };
+            if (id >> 16 != 0xB || va < lo || va >= hi || !dispatch::Find(va))  // 0xB: DSOUND's library id
                 continue;
+            if (match(done)) {
+                ++runtime_count;
+                continue;
+            }
             char b[24];
             std::snprintf(b, sizeof b, " %05X at %08X", id, va);
+            if (match(game_hook)) {
+                ++game_count;
+                game_hooked += b;
+                continue;
+            }
+            ++original_count;
             left += b;
         }
+    LOGI("dsound: export audit: %zu runtime-handled, %zu game-hooked, %zu original", runtime_count, game_count, original_count);
+    if (!game_hooked.empty()) LOGI("dsound: exports overridden by game hooks:%s", game_hooked.c_str());
     if (!left.empty()) LOGW("dsound: exports running their original code:%s", left.c_str());
 }
 
@@ -756,6 +1025,7 @@ BUFFER(Play, 4) {
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
     v.sync = a[3] & 4;
+    ResetEnvelopeForPlay(v);
     ResetPlaybackClock(v, now);
     return 0;
 }
@@ -769,6 +1039,7 @@ BUFFER(PlayEx, 4) {
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
     v.sync = a[3] & 4;
+    ResetEnvelopeForPlay(v);
     ResetPlaybackClock(v, now);
     return 0;
 }
@@ -778,8 +1049,14 @@ BUFFER(Stop, 1) {
     v.playing = false;
     return 0;
 }
-// (this, time low, time high, flags): stops now, the release envelope is not reproduced
+// (this, time low, time high, flags): DSBSTOPEX_ENVELOPE (bit 0) triggers release envelope.
 BUFFER(StopEx, 4) {
+    if (a[3] & 1) {
+        for (auto& e : v.eg) {
+            if (e.active) StartEnvelopePhase(e, Voice::Envelope::Release);
+        }
+        if (v.eg[1].active && v.playing) return 0;
+    }
     auto now = std::chrono::steady_clock::now();
     ResetPlaybackClock(v, now);
     v.playing = false;
@@ -857,7 +1134,8 @@ BUFFER(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-BUFFER(SetFilter, 2) { return 0; }
+BUFFER(SetFilter, 2) { return ApplyFilterDesc(v, a[1]); }
+BUFFER(SetEG, 2) { return ApplyEnvelopeDesc(v, a[1]); }
 BUFFER(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
@@ -914,12 +1192,11 @@ BUFFER(SetFormat, 2) {
 
 // streams, the object carries the XDK's own vtable
 
-HLE_STDCALL(DirectSoundCreateStream, 2) {
+static uint32_t NewStream(uint32_t desc, uint32_t out) {
     XDK_REQUIRE("dsound", XDK_KEY(CDirectSoundStream_Vtable), XDK_KEY(CDirectSoundStream_Vtable2),
                 XDK_DATA(DSound_StreamVtable), XDK_DATA(DSound_StreamVtable2));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Start();
-    uint32_t desc = a[0];
     uint32_t obj = mem::AllocSystem(0x80);
     std::memset(HostPtr(obj), 0, 0x80);
     W32(obj + XDK_CDirectSoundStream_Vtable, kStreamVtable);
@@ -937,9 +1214,11 @@ HLE_STDCALL(DirectSoundCreateStream, 2) {
     v.headroom = DefaultHeadroom(flags);
     g_stat_streams++;
     LOGI("dsound: stream #%llu obj=%08X tag=%X ch=%u rate=%u bits=%u align=%u maxpk=%u flags=%08X bins=%u cb=%08X", (unsigned long long)g_stat_streams, obj, v.tag, v.channels, v.rate, v.bits, v.align, v.max_packets, flags, v.nbins, v.callback);
-    W32(a[1], obj);
+    W32(out, obj);
     return 0;
 }
+
+HLE_STDCALL(DirectSoundCreateStream, 2) { return NewStream(a[0], a[1]); }
 
 #define STREAM(name, nargs)                                     \
     static uint32_t str_##name(Voice& v, const Args& a);        \
@@ -1011,6 +1290,7 @@ STREAM(Process, 3) {
     LOG_FIRST(24, "dsound: process #%llu obj=%08X data=%08X size=%u tag=%X ch=%u rate=%u queued=%u", (unsigned long long)g_stat_process, v.obj, pk.data, pk.size, v.tag, v.channels, v.rate, unsigned(v.packets.size()) + 1);
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
+    if (!v.active && v.eg[1].phase == Voice::Envelope::Done) ResetEnvelopeForPlay(v);
     v.packets.push_back(pk);
     v.active = true;
     v.ending = false;
@@ -1043,9 +1323,12 @@ STREAM(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-STREAM(SetFilter, 2) { return 0; }
-// the library's own writes voice registers a host stream does not have; envelopes are not played
-HLE_STDCALL(IDirectSoundStream_SetEG, 2) { return 0; }
+STREAM(SetFilter, 2) { return ApplyFilterDesc(v, a[1]); }
+HLE_STDCALL(IDirectSoundStream_SetEG, 2) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Voice* v = Find(a[0]);
+    return v ? ApplyEnvelopeDesc(*v, a[1]) : 0x80004005u;
+}
 STREAM(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
@@ -1126,5 +1409,30 @@ uint32_t SetLFO(uint32_t obj, uint32_t desc) {
     (void)obj;
     (void)desc;
     return 0;
+}
+uint32_t CreateStream(uint32_t desc, uint32_t out) {
+    return NewStream(desc, out);
+}
+uint32_t SetRolloffCurve(uint32_t obj, uint32_t points, uint32_t count) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Voice* v = Find(obj);
+    if (!v) return 0x80004005u;
+    v->curve.clear();
+    for (uint32_t i = 0; points && i < std::min<uint32_t>(count, 64); i++) v->curve.push_back(F32(R32(points + i * 4)));
+    return 0;
+}
+uint32_t SetOutputBuffer(uint32_t obj, uint32_t output) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Voice* v = Find(obj);
+    if (!v) return 0x80004005u;
+    if (output && (!Find(output) || output == v->obj)) return 0x80070057u;
+    v->output = output;
+    return 0;
+}
+void RegisterGameHook(uint32_t va) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (std::find(g_game_hooks.begin(), g_game_hooks.end(), va) == g_game_hooks.end()) {
+        g_game_hooks.push_back(va);
+    }
 }
 }  // namespace dsound

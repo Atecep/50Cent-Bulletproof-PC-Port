@@ -4,6 +4,7 @@
 #include "graphics_menu.h"
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 #include "prompt_bindings.h"
+#include "controller_icons.h"
 #include "linux_gameplay_prompts.h"
 #include "core/desktop_input.h"
 #endif
@@ -16,6 +17,7 @@ X86_EXTERN_FUNC(__imp__sub_00053680);
 X86_EXTERN_FUNC(__imp__sub_000FB700);
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 X86_EXTERN_FUNC(__imp__sub_00051B40);
+X86_EXTERN_FUNC(__imp__sub_00123900);
 #endif
 namespace {
 struct Role { int row; bool value; uint32_t style; };
@@ -28,6 +30,9 @@ float menu_row_spacing = 0;
 bool compact_highlight = false;
 uint32_t Read(uint32_t a){return R32(a);}
 #if defined(__linux__) || defined(XBE_VK_TARGET)
+thread_local uint32_t keyboardFont = 0;
+thread_local std::string_view keyboardCaption;
+thread_local std::string_view keyboardCaptionSecond;
 enum class PdaButton { Confirm, Back, Secondary, Tertiary };
 struct PdaCaption {
     PdaButton button;
@@ -53,6 +58,7 @@ void DiscoverHostCaption(uint32_t descriptor, uint32_t node, const PdaCaption& c
 
 bool AddPdaKey(X86Context& ctx, uint8_t* base, uint32_t descriptor, PdaButton button, uint32_t raw,
                uint32_t localized, bool hasReplacement, std::string& text) {
+    if (controller_icons::ShowingKeyboard()) return false;
     using prompts::Context;
     using prompts::Control;
     auto context = Context::Menu;
@@ -101,6 +107,8 @@ bool AddPdaKey(X86Context& ctx, uint8_t* base, uint32_t descriptor, PdaButton bu
 #endif
 
 bool Active(){
+    const uint32_t pagerState = Read(0x00329A10);
+    if (pagerState != 1 && pagerState != 2) return false;
     const auto desc = native_menu::Descriptor(Read);
     return desc == native_menu::MainMenuDescriptor || desc == 0x00332B14 || desc == 0x003329AC || (desc && desc == GraphicsMenu_KeyboardDescriptor()) || desc == 0x003328F8 || desc == 0x00332844;
 }
@@ -141,9 +149,9 @@ void Select(X86Context& ctx, const GraphicsMenuRows& rows) {
         const auto descriptor = R32(controller + 12);
         const bool shift = (descriptor == native_menu::MainMenuDescriptor && MainMenu_ExitSelected()) ||
                            (native_menu::IsOptions(descriptor) && OptionsMenu_ShiftHighlight());
-        const int offset = rows.count ? rows.selected - rows.top_margin_rows : int(shift);
+        const float offset = rows.count ? (rows.selected * rows.row_scale - rows.top_margin_rows) : float(shift);
         const auto node = R32(widget + 4);
-        if (offset && node) {
+        if (offset != 0.0f && node) {
             // The native selection routine positions the existing highlight.
             const auto y = node + 8;
             const auto original = R32(y);
@@ -251,14 +259,30 @@ bool DrawCompactRows(X86Context& ctx, uint8_t* base, uint32_t node, const Role& 
     const uint32_t raw = R32(node + 0xB0), localized = R32(node + 0xB4);
     const uint32_t width = R32(node + 0xC0), y = R32(node + 0x44);
     for (int row = 0; row < rows.count; ++row) {
-        const auto text = GraphicsMenu_CompactRowText(row, role.value);
+        auto text = GraphicsMenu_CompactRowText(row, role.value);
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+        const auto previousCaption = keyboardCaption;
+        const auto previousSecond = keyboardCaptionSecond;
+        std::string binding;
+        if (role.value && descriptor == GraphicsMenu_KeyboardDescriptor() &&
+            controller_icons::ShowingKeyboard() && !text.empty() && text != "Mouse") {
+            binding = text == "Mouse Wheel" ? "Wheel Up" : text;
+            keyboardCaption = binding;
+            keyboardCaptionSecond = text == "Mouse Wheel" ? "Wheel Down" : "";
+            text = keyboardCaptionSecond.empty() ? "\x01" : "\x01 \x04";
+        }
+#endif
         if (text.empty() || text.size() >= 256) continue;
         std::memcpy(base + address, text.c_str(), text.size() + 1);
         kernel::CallGuest(ctx, 0x00051A80, {address});
         ctx = saved;
-        const float position = std::bit_cast<float>(y) + (row - rows.top_margin_rows) * menu_row_spacing;
+        const float position = std::bit_cast<float>(y) + (row * rows.row_scale - rows.top_margin_rows) * menu_row_spacing;
         kernel::W32(node + 0x44, std::bit_cast<uint32_t>(position));
         __imp__sub_00053680(ctx, base);
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+        keyboardCaption = previousCaption;
+        keyboardCaptionSecond = previousSecond;
+#endif
         ctx = saved;
     }
     kernel::W32(node + 0xB0, raw);
@@ -340,13 +364,13 @@ X86_FUNC(sub_00053680) {
         const char* str = reinterpret_cast<const char*>(base + raw);
         if (raw == 0x002C0D30 || std::strcmp(str, "Press Start") == 0 || std::strcmp(str, "Press Enter") == 0) {
             value = input::DesktopUsesKeyboardPrompts() ? "Press Enter" : "Press Start";
-            has_replacement = true;
             std::memcpy(base + 0x002C0D30, value.c_str(), 12);
+            has_replacement = true;
         }
     }
     const uint32_t pagerLabel = R32(0x003306C0);
     if (!has_replacement && pagerLabel && node == pagerLabel && PagerUnreadActive()) {
-        if (input::DesktopUsesKeyboardPrompts()) {
+        if (input::DesktopUsesKeyboardPrompts() && !controller_icons::ShowingKeyboard()) {
             value = "[Esc]";
             has_replacement = true;
         }
@@ -493,5 +517,36 @@ X86_FUNC(sub_000FB700) {
             }
         }
     }
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+    const auto previousFont = keyboardFont;
+    keyboardFont = controller_icons::ShowingKeyboard() ? ctx.ecx : 0;
+#endif
     __imp__sub_000FB700(ctx,base);
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+    keyboardFont = previousFont;
+#endif
 }
+
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+X86_FUNC(sub_00123900) {
+    // FB700 draws its special characters through this sprite call. The
+    // queued character record retains the original font table entry.
+    if (keyboardFont && R32(ctx.esp) == 0x000FBA98) {
+        const auto entry = R32(ctx.esi + 4);
+        const auto index = (entry - keyboardFont) / 12;
+        if (index >= 1 && index <= 9 && (entry - keyboardFont) % 12 == 0) {
+            std::string label;
+            if (index == 1 && !keyboardCaption.empty()) label = keyboardCaption;
+            else if (index == 4 && !keyboardCaptionSecond.empty()) label = keyboardCaptionSecond;
+            else if (auto control = prompts::ControlFromGlyph(static_cast<char>(index)))
+                label = prompts::KeyboardLabel({prompts::Context::Gameplay, *control});
+            const auto arg = [&](uint32_t offset) { return uint16_t(R32(ctx.esp + offset)); };
+            if (controller_icons::QueueKeyboardIcon(label, int16_t(arg(4)), int16_t(arg(8)), arg(16), arg(20))) {
+                ctx.esp += 4;
+                return;
+            }
+        }
+    }
+    __imp__sub_00123900(ctx, base);
+}
+#endif

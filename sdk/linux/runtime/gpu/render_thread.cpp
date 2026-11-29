@@ -28,6 +28,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "app/app.h"
 #include "core/diag.h"
 #include "core/video_trace.h"
 #include "core/log.h"
@@ -48,7 +49,7 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma };
+enum class Op : uint8_t { State, Draw, Clear, Copy, Sharpen, Present, Sync, RecordLate, Flush, Gamma };
 
 struct Cmd {
     Op op;
@@ -62,6 +63,7 @@ struct Cmd {
 struct Batch {
     uint64_t id = 0;
     std::vector<Cmd> cmds;
+    std::vector<app::ButtonPrompt> prompts;
     std::vector<uint8_t> bytes;
     std::vector<std::shared_ptr<VertexShader>> vs;
     std::vector<std::shared_ptr<PixelShader>> ps;
@@ -222,7 +224,19 @@ public:
         perf.Add(g_perf_capture_ns);
     }
 
-    void Present(const Surface& front) override {
+    void Sharpen(const Surface& scene, uint32_t percent, bool smaa = false) override {
+        Cmd c{Op::Sharpen};
+        c.s1 = scene;
+        c.s1.header = Header(scene.header);
+        c.a = percent;
+        c.b = smaa ? 1u : 0u;
+        cur_->cmds.push_back(c);
+        Use(scene.header);
+        Written(scene);
+    }
+
+    void Present(const Surface& front, std::vector<app::ButtonPrompt> prompts) override {
+        cur_->prompts = std::move(prompts);
         PerfTimer perf;
         Cmd c{Op::Present};
         c.s1 = front;
@@ -505,7 +519,7 @@ private:
         done_cv_.notify_all();
     }
 
-    void Execute(const Batch& b, const Cmd& c) {
+    void Execute(Batch& b, const Cmd& c) {
         const uint8_t* data = b.bytes.data() + c.data;
         switch (c.op) {
             case Op::State: {
@@ -523,7 +537,8 @@ private:
             case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c); break;
-            case Op::Present: video_trace::PresentEvent("execute_present", b.id, c.s1.data); inner_->Present(c.s1); break;
+            case Op::Sharpen: inner_->Sharpen(c.s1, c.a, c.b != 0); break;
+            case Op::Present: video_trace::PresentEvent("execute_present", b.id, c.s1.data); inner_->Present(c.s1, std::move(b.prompts)); break;
             case Op::Sync: inner_->Sync(c.a, c.b); break;
             case Op::RecordLate: inner_->RecordLate(c.a); break;
             case Op::Flush: inner_->Flush(); break;

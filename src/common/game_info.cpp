@@ -49,8 +49,10 @@ const app::GameInfo app::kGame = {
 #else
     .loaded = nullptr,
 #endif
-    .window = nullptr,                    // the game window is up
+    .window = controller_icons::InitKeyboardAtlas,                    // the game window is up
     .message = nullptr,                   // window messages first; true takes one
+    .take_button_prompts = controller_icons::TakeKeyboardIcons,
+    .draw_button_prompts = controller_icons::DrawKeyboardIcons,
     .ui = GraphicsMenu_RenderUi,          // ImGui drawing each frame
     .pad = GraphicsMenu_ProcessPad,       // changes a polled pad
     .rumble = nullptr,                    // changes a rumble before it is set

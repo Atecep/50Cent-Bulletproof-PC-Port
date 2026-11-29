@@ -67,6 +67,12 @@ static int s_debug_selection = 0;
 // Native audio rows 0–3, followed by the seven display rows 4–10.
 constexpr int kDisplayStart = 4;
 constexpr int kDisplayRows = 7;
+constexpr const char* kCinematicLabels[] = {
+    "Skip Intro Movies", "FMV Aspect Ratio", "Cinematic Black Borders",
+    "Field of View", "Hide HUD", "Texture Filtering", "Sharpening", "Anti-Aliasing",
+    "Corpse Duration"
+};
+constexpr int kCinematicRows = std::size(kCinematicLabels);
 constexpr int kControllerReferenceRows = 7;
 constexpr int kKeyboardReferenceRows = 6;
 
@@ -113,6 +119,8 @@ int MoveMenuRow(int row, int count, bool up) {
 }
 
 static int s_main_menu_row = -1;
+static bool s_exit_confirming = false;
+static int s_exit_confirm_row = 0;  // 0 = No, 1 = Yes, Exit Game
 
 // Options menu navigation state
 static int s_options_nav_index = 0;
@@ -150,9 +158,14 @@ void QueueMenuSound(MenuSound sound) {
 }
 
 enum class GameMenuState { None, AudioVideoMenu, CameraMenu, ControlsMenu, KeyboardMouseMenu, OptionsMenu, MainMenu };
+static GameMenuState s_prev_menu_state = GameMenuState::None;
 
 static GameMenuState GetCurrentMenuState() {
     if (!kernel::HostPtr(0)) return GameMenuState::None;
+    // Native pagerState (0x00329A10) is 1 (Pause PDA) or 2 (Title/Main PDA)
+    // only when a native PDA menu is genuinely active.
+    const uint32_t pager_state = kernel::R32(0x00329A10);
+    if (pager_state != 1 && pager_state != 2) return GameMenuState::None;
     // Active descriptor belongs to the top controller on the MenuManager stack.
     const auto active_menu=native_menu::Descriptor([](uint32_t a){return kernel::R32(a);});
     if (active_menu == native_menu::MainMenuDescriptor) return GameMenuState::MainMenu;
@@ -393,12 +406,15 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         pad.analog[3] = 255;
     }
 #endif
-    if (!gameplay && active_desc == 0 && pad.analog[0] > 128) {
+    const uint8_t* mem_base = static_cast<const uint8_t*>(kernel::HostPtr(0));
+    const bool title_press_start = !gameplay && active_desc == 0 && mem_base &&
+        mem_base[0x00334270] == 0 && mem_base[0x00323069] == 0;
+    if (title_press_start && pad.analog[0] > 128) {
         pad.buttons |= 0x0010;
     }
 
     const auto physical_pad = pad;
-    const bool block_actions=s_action_release.Block(physical_pad.analog[0]>128,physical_pad.analog[1]>128);
+    bool block_actions = s_action_release.Block(physical_pad.analog[0] > 128, physical_pad.analog[1] > 128);
 
     // Toggle secondary debug overlay via Start + Back combo (only if D-pad is not pressed)
     constexpr uint16_t kToggleCombo = 0x0030;
@@ -486,8 +502,27 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
     // Native widgets own the audio and controller settings. Expanded text
     // lists use logical rows and position the native highlight on the UI thread.
     GameMenuState state = GetCurrentMenuState();
-    // The title controller can stay on the guest stack during a mission.
-    if (gameplay && state == GameMenuState::MainMenu) state = GameMenuState::None;
+    if (state != s_prev_menu_state) {
+        // Clear pending confirmation/action inputs and stale navigation state on transitions.
+        s_action_release.Arm();
+        block_actions = s_action_release.Block(physical_pad.analog[0] > 128, physical_pad.analog[1] > 128);
+        if (block_actions) {
+            btn_a = false;
+            btn_b = false;
+        }
+        s_exit_confirming = false;
+        s_exit_confirm_row = 0;
+        s_native_select = -1;
+        s_kbm_transition = 0;
+        if (state == GameMenuState::None) {
+            s_main_menu_row = -1;
+            s_was_in_av_menu = false; s_av_page = 0; s_av_nav_index = 0;
+            s_was_in_controls_menu = false; s_controls_page = 0; s_controls_nav_index = 0;
+            s_was_in_kbm_menu = false; s_kbm_page = 0; s_kbm_nav_index = 0;
+            s_was_in_options_menu = false; s_options_nav_index = 0; s_options_controller = 0;
+        }
+        s_prev_menu_state = state;
+    }
 #if defined(__linux__) || defined(XBE_VK_TARGET)
     if (state != GameMenuState::KeyboardMouseMenu && s_binding_capture) {
         input::EndDesktopBindingCapture();
@@ -495,12 +530,40 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
     }
 #endif
     if (state != GameMenuState::OptionsMenu) s_was_in_options_menu = false;
-    if (state != GameMenuState::MainMenu) s_main_menu_row = -1;
+    if (state != GameMenuState::MainMenu) {
+        s_main_menu_row = -1;
+        s_exit_confirming = false;
+        s_exit_confirm_row = 0;
+    }
     if (state == GameMenuState::MainMenu) {
         if (s_main_menu_row < 0) {
             s_main_menu_row = std::max(0, native_menu::SelectedSlot(
                 [](uint32_t a){return kernel::R32(a);},
                 [](uint32_t a){return *static_cast<const uint8_t*>(kernel::HostPtr(a));}));
+            s_exit_confirming = false;
+            s_exit_confirm_row = 0;
+        }
+        if (s_exit_confirming) {
+            const auto action = native_menu::ExitDialogInput(s_exit_confirm_row, up || down, btn_a, btn_b);
+            if (action == native_menu::ExitDialogAction::Move) {
+                s_exit_confirm_row = (s_exit_confirm_row + 1) % 2;
+                s_native_select = 0;
+                if (btn_a) s_action_release.Arm();
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
+            } else if (action == native_menu::ExitDialogAction::Back) {
+                s_exit_confirming = false;
+                s_exit_confirm_row = 0;
+                s_native_select = native_menu::ExitGameRow - 1;
+                s_action_release.Arm();
+                QueueMenuSound(MenuSound::Back);
+            } else if (action == native_menu::ExitDialogAction::Quit) {
+                app::RequestQuit("menu: Exit Game confirmed");
+            }
+            pad.buttons &= ~0x003F;
+            std::memset(pad.analog, 0, sizeof(pad.analog));
+            pad.lx = pad.ly = 0;
+            s_prev_pad = physical_pad;
+            return;
         }
         if (up || down) {
             constexpr int count = native_menu::ExitGameRow + 1;
@@ -512,7 +575,13 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         pad.lx = pad.ly = 0;
         if (s_main_menu_row == native_menu::ExitGameRow) {
             pad.analog[0] = 0;
-            if (btn_a) app::RequestQuit();
+            if (btn_a) {
+                s_exit_confirming = true;
+                s_exit_confirm_row = 0;  // Default selection: No
+                s_native_select = 0;
+                s_action_release.Arm();
+                QueueMenuSound(MenuSound::Confirm);
+            }
         }
     } else if (state == GameMenuState::AudioVideoMenu) {
         if (!s_was_in_av_menu) {
@@ -527,8 +596,8 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 [](uint32_t a){return *static_cast<const uint8_t*>(kernel::HostPtr(a));});
             if (slot >= 0) s_av_nav_index = slot;
             if ((down && s_av_nav_index == 3) || (up && s_av_nav_index == 0)) {
-                s_av_page = 1;
-                s_av_nav_index = kDisplayStart + (up ? kDisplayRows - 1 : 0);
+                s_av_page = up ? 2 : 1;
+                s_av_nav_index = up ? (kCinematicRows - 1) : kDisplayStart;
                 s_native_select = 0;
                 pad.analog[0] = 0;
                 QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
@@ -539,7 +608,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 if (right) pad.buttons |= 8;
             }
             if (btn_b) SyncPendingWithActive();
-        } else {
+        } else if (s_av_page == 1) {
             pad.analog[0] = 0;
             if (btn_b) {
                 // The display page's Back action returns to the native audio rows.
@@ -550,9 +619,12 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                 QueueMenuSound(MenuSound::Back);
             } else if (up || down) {
                 const int row = s_av_nav_index - kDisplayStart;
-                if ((up && row == 0) || (down && row == kDisplayRows - 1)) {
+                if (up && row == 0) {
                     s_av_page = 0;
-                    s_av_nav_index = s_native_select = up ? 3 : 0;
+                    s_av_nav_index = s_native_select = 3;
+                } else if (down && row == kDisplayRows - 1) {
+                    s_av_page = 2;
+                    s_av_nav_index = s_native_select = 0;
                 } else {
                     s_av_nav_index += up ? -1 : 1;
                     s_native_select = 0;
@@ -573,6 +645,75 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                     } else if (s_av_nav_index == kDisplayStart + 6) {
                         QueueMenuSound(MenuSound::Invalid);
                     }
+                }
+            }
+        } else {
+            pad.analog[0] = 0;
+            if (btn_b || (up && s_av_nav_index == 0)) {
+                s_av_page = 1;
+                s_av_nav_index = kDisplayStart + kDisplayRows - 1;
+                s_native_select = 0;
+                if (btn_b) {
+                    pad.analog[1] = 0;
+                    s_action_release.Arm();
+                }
+                QueueMenuSound(btn_b ? MenuSound::Back : MenuSound::Up);
+            } else if (up || down) {
+                if (down && s_av_nav_index == kCinematicRows - 1) {
+                    s_av_page = 0;
+                    s_av_nav_index = s_native_select = 0;
+                } else {
+                    s_av_nav_index += up ? -1 : 1;
+                    s_native_select = 0;
+                }
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
+            } else if (btn_a || left || right) {
+                auto& settings = app::Get();
+                if (s_av_nav_index == 5 || s_av_nav_index == 6) {
+                    if (s_av_nav_index == 5) {
+                        constexpr uint32_t levels[] = {0, 2, 4, 8, 16};
+                        const int index = int(std::find(std::begin(levels), std::end(levels), settings.aniso) - std::begin(levels));
+                        settings.aniso = levels[(index + (left ? 4 : 1)) % 5];
+                    } else {
+                        const int current = int(settings.sharpening_percent);
+                        const int next = btn_a && !left && !right ? (current + 10) % 110
+                            : std::clamp(current + (left ? -10 : 10), 0, 100);
+                        settings.sharpening_percent = uint32_t(next);
+                    }
+                    app::Save();
+                    QueueMenuSound(MenuSound::Adjust);
+                } else if (s_av_nav_index == 7) {
+                    settings.smaa = !settings.smaa;
+                    app::Save();
+                    QueueMenuSound(MenuSound::Toggle);
+                } else if (s_av_nav_index == 8) {
+                    settings.extended_corpse_duration = !settings.extended_corpse_duration;
+                    app::Save();
+                    QueueMenuSound(MenuSound::Toggle);
+                } else if (s_av_nav_index == 3) {
+                    const uint32_t previous = settings.fov_percent;
+                    if (btn_a && !left && !right) {
+                        settings.fov_percent = settings.fov_percent >= 120 ? 80 : settings.fov_percent + 5;
+                    } else {
+                        const int next = int(settings.fov_percent) + (right ? 5 : -5);
+                        settings.fov_percent = uint32_t(std::clamp(next, 80, 120));
+                    }
+                    if (settings.fov_percent != previous) {
+                        app::Save();
+                        QueueMenuSound(MenuSound::Adjust);
+                    } else {
+                        QueueMenuSound(MenuSound::Invalid);
+                    }
+                } else {
+                    switch (s_av_nav_index) {
+                    case 0: settings.skip_intro_movies = !settings.skip_intro_movies; break;
+                    case 1: settings.fmv_aspect = settings.fmv_aspect == app::FmvAspect::Original
+                                                       ? app::FmvAspect::Fill : app::FmvAspect::Original; break;
+                    case 2: settings.cinematic_black_borders = !settings.cinematic_black_borders; break;
+                    case 4: settings.hide_hud = !settings.hide_hud; break;
+                    }
+                    app::Save();
+                    QueueMenuSound(MenuSound::Toggle);
                 }
             }
         }
@@ -809,7 +950,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         s_was_in_options_menu = false;
     }
 
-    if(block_actions) pad.analog[0]=pad.analog[1]=0;
+    if (state != GameMenuState::None && block_actions) pad.analog[0]=pad.analog[1]=0;
     s_prev_pad = physical_pad;
 }
 
@@ -1031,14 +1172,14 @@ std::vector<int> GraphicsMenu_TakePendingSounds() {
 bool GraphicsMenu_NativeText(int role, bool value, std::string& text) {
     if (GetCurrentMenuState()!=GameMenuState::AudioVideoMenu) return false;
     if (role==4) {
-        text=s_confirming ? "Confirm Display" : "Audio/Video ("+std::to_string(s_av_page+1)+"/2)";
+        text=s_confirming ? "Confirm Display" : "Audio/Video ("+std::to_string(s_av_page+1)+"/3)";
         return true;
     }
-    if (role==6 && s_av_page && !s_confirming) { text="Back to Audio"; return true; }
+    if (role==6 && s_av_page && !s_confirming) { text=s_av_page == 2 ? "Back to Display" : "Back to Audio"; return true; }
     if (role==5) {
         if (s_confirming) { text="Keep Changes"; return true; }
         if (s_av_page==0) return false;
-        text="Apply";
+        text = s_av_page == 2 ? ((s_av_nav_index == 3 || s_av_nav_index == 5 || s_av_nav_index == 6) ? "Adjust" : "Toggle") : "Apply";
         return true;
     }
     if (role<0 || role>3 || (s_av_page==0 && !s_confirming)) return false;
@@ -1198,8 +1339,12 @@ bool KeyboardMouseMenu_NativeText(int role, bool is_value, std::string& text) {
 
 GraphicsMenuRows GraphicsMenu_CompactRows() {
     switch (GetCurrentMenuState()) {
+    case GameMenuState::MainMenu:
+        if (s_exit_confirming) return {3, 1 + s_exit_confirm_row, 0};
+        break;
     case GameMenuState::AudioVideoMenu:
-        if (s_av_page && !s_confirming) return {kDisplayRows, s_av_nav_index - kDisplayStart, 1};
+        if (!s_confirming && s_av_page == 1) return {kDisplayRows, s_av_nav_index - kDisplayStart, 1};
+        if (!s_confirming && s_av_page == 2) return {kCinematicRows, s_av_nav_index, 1.25f, 0.80f};
         break;
     case GameMenuState::ControlsMenu:
         if (s_controls_page) return {kControllerReferenceRows, s_controls_nav_index, 1};
@@ -1217,7 +1362,29 @@ GraphicsMenuRows GraphicsMenu_CompactRows() {
 
 std::string GraphicsMenu_CompactRowText(int row, bool value) {
     switch (GetCurrentMenuState()) {
+    case GameMenuState::MainMenu: {
+        if (!s_exit_confirming || value) return {};
+        static constexpr const char* kExitConfirmRows[] = {
+            "Are you sure you want to exit the game?",
+            "No",
+            "Yes, Exit Game"
+        };
+        return (row >= 0 && row < 3) ? kExitConfirmRows[row] : std::string{};
+    }
     case GameMenuState::AudioVideoMenu: {
+        if (s_av_page == 2) {
+            const auto& settings = app::Get();
+            const std::string values[] = {settings.skip_intro_movies ? "On" : "Off",
+                                          settings.fmv_aspect == app::FmvAspect::Fill ? "Fill" : "Original",
+                                          settings.cinematic_black_borders ? "On" : "Off",
+                                          std::to_string(settings.fov_percent) + "%",
+                                          settings.hide_hud ? "On" : "Off",
+                                          settings.aniso ? std::to_string(settings.aniso) + "x Anisotropic" : "Default",
+                                          std::to_string(settings.sharpening_percent) + "%",
+                                          settings.smaa ? "SMAA" : "Off",
+                                          settings.extended_corpse_duration ? "Extended" : "Default"};
+            return value ? values[row] : kCinematicLabels[row];
+        }
         const char* labels[] = {"Resolution", "Window Mode", "Frame Rate Lock", "V-Sync",
                                 "Aspect Ratio", "Render Scale", "Apply Changes"};
         const std::string values[] = {

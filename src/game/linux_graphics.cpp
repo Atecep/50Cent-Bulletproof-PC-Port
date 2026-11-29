@@ -1,31 +1,54 @@
 // Bindings established from Bulletproof's own XDK 5849 bodies.
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 #include "app/app.h"
+#include "linux_gameplay_prompts.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "xdk/d3d8.h"
 #include "xdk/hle.h"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
 
 X86_EXTERN_FUNC(__imp__sub_0001F7A0);
 X86_EXTERN_FUNC(__imp__sub_0004B190);
+X86_EXTERN_FUNC(__imp__sub_000350B0);
+X86_EXTERN_FUNC(__imp__sub_00032D40);
 X86_EXTERN_FUNC(__imp__sub_00052D80);
+X86_EXTERN_FUNC(__imp__sub_00068AD0);
+X86_EXTERN_FUNC(__imp__sub_0007C5B0);
 X86_EXTERN_FUNC(__imp__sub_001072C0);
 
 namespace {
+thread_local bool s_drawing_mission_world = false;
 thread_local bool s_hud_scaling = false;
+thread_local bool s_hiding_hud = false;
 thread_local int s_transform_depth = 0;
 thread_local uint32_t s_weapon_selector_group = 0;
+thread_local uint32_t s_steal_hold_decoration = 0;
 
-uint32_t FindHudGroup(X86Context& ctx, uint8_t* base, uint32_t scene, const char* name) {
-    if (!scene) return 0;
-    static thread_local uint32_t cachedScene = 0;
-    static thread_local uint32_t cachedGroup = 0;
-    if (scene == cachedScene) return cachedGroup;
+constexpr const char* kHiddenHudGroupNames[] = {
+    "lifeGroup",
+    "cashGroup",
+    "ammoGroup",
+    "pagerMasterGroup",
+    "scoreGroup",
+    "arcadeTimerGroup",
+    "arcadeEnemiesGroup",
+    "enemyHealthMasterGroup",
+    "bossLifeGroup",
+};
 
+struct HudGroupCache {
+    uint32_t scene = 0;
+    uint32_t weapon_selector = 0;
+    std::array<uint32_t, std::size(kHiddenHudGroupNames)> hidden{};
+};
+thread_local HudGroupCache s_hud_cache;
+
+uint32_t FindNodeByName(X86Context& ctx, uint8_t* base, uint32_t scene, const char* name) {
     constexpr size_t kNameSize = 32;
     static const uint32_t nameAddr = mem::AllocSystem(kNameSize, 16);
     if (!nameAddr) return 0;
@@ -35,15 +58,34 @@ uint32_t FindHudGroup(X86Context& ctx, uint8_t* base, uint32_t scene, const char
     ctx.ecx = scene;
     const uint32_t group = kernel::CallGuest(ctx, 0x0002CF90, {nameAddr});
     ctx = saved;
-    cachedScene = scene;
-    cachedGroup = group;
     return group;
+}
+
+void RefreshHudGroupCache(X86Context& ctx, uint8_t* base, uint32_t scene) {
+    if (!scene) {
+        s_hud_cache = {};
+        return;
+    }
+    if (scene == s_hud_cache.scene) return;
+    s_hud_cache.scene = scene;
+    s_hud_cache.weapon_selector = FindNodeByName(ctx, base, scene, "masterWeapGroup");
+    for (size_t i = 0; i < std::size(kHiddenHudGroupNames); ++i) {
+        s_hud_cache.hidden[i] = FindNodeByName(ctx, base, scene, kHiddenHudGroupNames[i]);
+    }
 }
 
 bool IsDescendantOf(uint32_t node, uint32_t group) {
     for (int hop = 0; node && group && hop < 16; ++hop) {
         if (node == group) return true;
         node = kernel::R32(node + 0x84);
+    }
+    return false;
+}
+
+bool IsHiddenHudNode(uint32_t node, bool selectorOpen) {
+    if (!selectorOpen && IsDescendantOf(node, s_hud_cache.weapon_selector)) return true;
+    for (const uint32_t group : s_hud_cache.hidden) {
+        if (IsDescendantOf(node, group)) return true;
     }
     return false;
 }
@@ -58,19 +100,55 @@ float HudAnchorX(float tx) {
 }
 }  // namespace
 
+X86_FUNC(sub_000350B0) {
+    // The mission frame's world renderer, separate from the HUD and PDA.
+    const bool previous = s_drawing_mission_world;
+    s_drawing_mission_world = kernel::R32(ctx.esp) == 0x00086A01;
+    const auto anisotropy = d3d::ExchangeWorldAnisotropy(
+        s_drawing_mission_world ? app::Get().aniso : 0);
+    __imp__sub_000350B0(ctx, base);
+    d3d::ExchangeWorldAnisotropy(anisotropy);
+    s_drawing_mission_world = previous;
+}
+
+X86_FUNC(sub_00032D40) {
+    const auto caller = kernel::R32(ctx.esp);
+    __imp__sub_00032D40(ctx, base);
+    // World effects have finished. The remaining passes draw overlays.
+    if (s_drawing_mission_world && caller == 0x00035286) {
+        const auto& settings = app::Get();
+        d3d::SharpenWorld(settings.sharpening_percent, settings.smaa);
+    }
+}
+
 X86_FUNC(sub_0004B190) {
     constexpr uint32_t overrideFlag = 0x0032FAD8;
     constexpr uint32_t overrideScene = 0x0032FADC;
     constexpr uint32_t hudScenePtr = 0x0032FA30;
     const bool drawingOverride = base[overrideFlag] != 0 && kernel::R32(overrideScene) != 0;
+    // CinemaLayer is a separate draw pass for the real-time cinematic bars.
+    if (drawingOverride && !app::Get().cinematic_black_borders) {
+        ctx.esp += 4;
+        return;
+    }
     const bool previous = s_hud_scaling;
+    const bool previousHide = s_hiding_hud;
     const uint32_t previousGroup = s_weapon_selector_group;
+    const auto& settings = app::Get();
     s_hud_scaling = !drawingOverride && app::Widescreen();
-    s_weapon_selector_group = s_hud_scaling
-        ? FindHudGroup(ctx, base, kernel::R32(hudScenePtr), "masterWeapGroup")
-        : 0;
+    s_hiding_hud = !drawingOverride && settings.hide_hud;
+    if (s_hud_scaling || s_hiding_hud) {
+        RefreshHudGroupCache(ctx, base, kernel::R32(hudScenePtr));
+        s_weapon_selector_group = s_hud_cache.weapon_selector;
+    } else {
+        s_weapon_selector_group = 0;
+    }
+    const auto previousStealDecoration = s_steal_hold_decoration;
+    s_steal_hold_decoration = drawingOverride ? 0 : StealHoldDecoration();
     __imp__sub_0004B190(ctx, base);
+    s_steal_hold_decoration = previousStealDecoration;
     s_weapon_selector_group = previousGroup;
+    s_hiding_hud = previousHide;
     s_hud_scaling = previous;
 }
 
@@ -81,7 +159,7 @@ X86_FUNC(sub_00052D80) {
     __imp__sub_00052D80(ctx, base);
     s_transform_depth = depth;
 
-    if (!s_hud_scaling || depth != 0 || !out) return;
+    if (depth != 0 || !out) return;
 
     auto readF = [&](uint32_t offset) {
         return std::bit_cast<float>(kernel::R32(out + offset));
@@ -89,6 +167,19 @@ X86_FUNC(sub_00052D80) {
     auto writeF = [&](uint32_t offset, float value) {
         kernel::W32(out + offset, std::bit_cast<uint32_t>(value));
     };
+
+    constexpr uint32_t selectorMode = 0x0032FAE4;
+    if ((s_steal_hold_decoration && node == s_steal_hold_decoration) ||
+        (s_hiding_hud && IsHiddenHudNode(node, kernel::R32(selectorMode) != 0))) {
+        writeF(0x00, 0.0f);
+        writeF(0x14, 0.0f);
+        writeF(0x28, 0.0f);
+        writeF(0x30, -10.0f);
+        writeF(0x34, -10.0f);
+        return;
+    }
+
+    if (!s_hud_scaling) return;
 
     const float m00 = readF(0x00);
     // Preserve full-screen overlays without shrinking them.
@@ -105,15 +196,69 @@ X86_FUNC(sub_00052D80) {
     writeF(0x30, (1.0f - kScaleX) * anchorX + kScaleX * tx);
 }
 
+X86_FUNC(sub_00068AD0) {
+    constexpr uint32_t cutsceneFlag = 0x00323069;
+    constexpr uint32_t stateActorPtrOffset = 0x28;
+    constexpr uint32_t actorCorpseDurationOffset = 0x960;
+    const uint32_t state = ctx.ecx;
+    const uint32_t actorPtr = state ? kernel::R32(state + stateActorPtrOffset) : 0;
+    const uint32_t actor = actorPtr ? kernel::R32(actorPtr) : 0;
+    if (!app::Get().extended_corpse_duration || !actor || base[cutsceneFlag] != 0) {
+        __imp__sub_00068AD0(ctx, base);
+        return;
+    }
+
+    // Scale the corpse timer threshold temporarily per-frame and restore it immediately
+    // so there is no accumulation, level/archetype RespawnTime overrides are preserved,
+    // and cutscenes, pool recycling, and Steal remain untouched.
+    const uint32_t originalBits = kernel::R32(actor + actorCorpseDurationOffset);
+    const float scaled = std::bit_cast<float>(originalBits) * 18.0f;
+    kernel::W32(actor + actorCorpseDurationOffset, std::bit_cast<uint32_t>(scaled));
+    __imp__sub_00068AD0(ctx, base);
+    kernel::W32(actor + actorCorpseDurationOffset, originalBits);
+}
+
+X86_FUNC(sub_0007C5B0) {
+    if (app::Get().hide_hud) {
+        ctx.esp += 4;
+        return;
+    }
+    __imp__sub_0007C5B0(ctx, base);
+}
+
 X86_FUNC(sub_001072C0) {
     // Gameplay widescreen pushes 0.45028f here (86990 -> call 1072C0 -> ret 869A1),
     // which narrows D3DXMatrixPerspectiveFovLH p00 by 8/9 in sub_00122020.
     // Force 0.4f so both 3D world/characters and the reticule keep true Hor+ 16:9.
     constexpr uint32_t gameplayWidescreenHalfWidthCaller = 0x000869A1;
-    if (kernel::R32(ctx.esp) == gameplayWidescreenHalfWidthCaller && app::Widescreen()) {
+    if (kernel::R32(ctx.esp) != gameplayWidescreenHalfWidthCaller) {
+        __imp__sub_001072C0(ctx, base);
+        return;
+    }
+
+    if (app::Widescreen()) {
         kernel::W32(ctx.esp + 4, 0x3ECCCCCDu);  // 0.4f
     }
+
+    const uint32_t fovPercent = app::Get().fov_percent;
+    constexpr uint32_t cameraInputLocked = 0x0032301C;
+    constexpr uint32_t cinematicMode = 0x00323020;
+    const uint32_t camera = ctx.ecx;
+    const bool cinematic = base[cameraInputLocked] != 0 || kernel::R32(cinematicMode) != 0;
+    if (fovPercent == 100 || !camera || cinematic) {
+        __imp__sub_001072C0(ctx, base);
+        return;
+    }
+
+    // Scale the renderer's focal/zoom factor (+0x258) inversely with fov_percent so
+    // sub_00122020 scales both m00 and m11 identically, preserving Hor+, model
+    // proportions, and crosshair circularity.
+    constexpr uint32_t cameraFocalOffset = 0x258;
+    const uint32_t originalFocalBits = kernel::R32(camera + cameraFocalOffset);
+    const float scaledFocal = std::bit_cast<float>(originalFocalBits) * (100.0f / static_cast<float>(fovPercent));
+    kernel::W32(camera + cameraFocalOffset, std::bit_cast<uint32_t>(scaledFocal));
     __imp__sub_001072C0(ctx, base);
+    kernel::W32(camera + cameraFocalOffset, originalFocalBits);
 }
 
 X86_FUNC(sub_0001F7A0) {

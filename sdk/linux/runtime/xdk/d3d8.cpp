@@ -126,6 +126,7 @@ void Refresh(const void* p, uint32_t va, size_t n) {
 }
 
 std::unique_ptr<gpu::Backend> g_backend;
+thread_local uint32_t g_world_anisotropy = 0;
 thread_local float g_draw_horizontal_scale = 1.0f;
 bool g_frame_widened = true;  // gpu::Backend::WidensFrame of the backend CreateBackend made, before any wrapper
 std::recursive_mutex g_lock;
@@ -825,7 +826,11 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
             }
         }
     }
-    if (g_backend) g_backend->Present(SurfaceOf(g_buffers[1]));
+    if (g_backend) {
+        auto prompts = app::kGame.take_button_prompts
+            ? app::kGame.take_button_prompts() : std::vector<app::ButtonPrompt>{};
+        g_backend->Present(SurfaceOf(g_buffers[1]), std::move(prompts));
+    }
     video_trace::PresentEvent("pace_begin", g_presents.load());
     app::Pace();
     video_trace::PresentEvent("pace_end", g_presents.load());
@@ -1350,6 +1355,16 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 
 // drawing
 
+uint32_t d3d::ExchangeWorldAnisotropy(uint32_t level) {
+    return std::exchange(g_world_anisotropy, level);
+}
+
+void d3d::SharpenWorld(uint32_t percent, bool smaa) {
+    if (!percent && !smaa) return;
+    std::lock_guard lock(g_lock);
+    if (g_backend) g_backend->Sharpen(SurfaceOf(g_buffers[1]), percent, smaa);
+}
+
 float d3d::ExchangeDrawHorizontalScale(float scale) {
     const float previous = g_draw_horizontal_scale;
     g_draw_horizontal_scale = scale;
@@ -1360,6 +1375,8 @@ static void SubmitDraw(uint32_t primitive, uint32_t start, uint32_t count, const
     if (!g_backend) return;
     if (g_state.draw_horizontal_scale != g_draw_horizontal_scale)
         Set(g_state.draw_horizontal_scale, g_draw_horizontal_scale);
+    if (g_state.world_anisotropy != g_world_anisotropy)
+        Set(g_state.world_anisotropy, g_world_anisotropy);
     g_backend->Draw(g_state, primitive, start, count, indices);
 }
 

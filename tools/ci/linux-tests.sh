@@ -14,13 +14,13 @@ cmake --preset linux-debug -S "$root" -B "$work/build" \
     -DFETCHCONTENT_SOURCE_DIR_IMGUI="$deps/imgui-src" \
     -DFETCHCONTENT_SOURCE_DIR_SDL3="$deps/sdl3-src"
 cmake --build "$work/build" --parallel "${BUILD_JOBS:-4}" --target \
-    native_menu_state_test stair_contact_test framerate_timing_test desktop_input_test \
+    native_menu_state_test crash_log_test stair_contact_test framerate_timing_test desktop_input_test \
     l3_crouch_test video_frame_snapshot_test linux_disc_smoke apu_mmio_test \
     worker_sync_test vblank_wait_test spirv_bindings_test savegame_portable_test
 ctest --test-dir "$work/build" --show-only=json-v1 | python3 -c '
 import json, sys
 tests = json.load(sys.stdin)["tests"]
-if len(tests) != 13 or not any(test["name"] == "video_frame_order" for test in tests):
-    sys.exit("Expected 13 asset-free CTests, including the NumPy video test")
+if len(tests) != 14 or not {"video_frame_order", "crash_log"}.issubset(test["name"] for test in tests):
+    sys.exit("Expected 14 asset-free CTests, including video frame order and crash logging")
 '
 ctest --test-dir "$work/build" --output-on-failure

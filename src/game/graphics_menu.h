@@ -54,7 +54,8 @@ bool MainMenu_ExitSelected();
 struct GraphicsMenuRows {
     int count = 0;
     int selected = 0;
-    int top_margin_rows = 0; // Shift from the first native row, measured in native row strides.
+    float top_margin_rows = 0.0f; // Shift from the first native row, measured in native row strides.
+    float row_scale = 1.0f;       // Row spacing multiplier relative to the native row stride.
 };
 GraphicsMenuRows GraphicsMenu_CompactRows();
 std::string GraphicsMenu_CompactRowText(int row, bool value);

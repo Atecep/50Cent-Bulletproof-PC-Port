@@ -10,6 +10,13 @@ int main(){
   Check(std::string(native_menu::MainMenuLabel(row)) == mainLabels[row], "Main menu order");
  }
  Check(native_menu::ExitGameRow == 3 && !native_menu::MainMenuLabel(4), "Exit Game is last");
+ using native_menu::ExitDialogAction;
+ using native_menu::ExitDialogInput;
+ Check(ExitDialogInput(0, true, true, false) == ExitDialogAction::Move, "moving to Yes cannot also quit");
+ Check(ExitDialogInput(1, true, true, false) == ExitDialogAction::Move, "moving off Yes cannot quit");
+ Check(ExitDialogInput(0, false, true, false) == ExitDialogAction::Back, "confirm No closes the dialog");
+ Check(ExitDialogInput(1, false, true, false) == ExitDialogAction::Quit, "confirm displayed Yes quits");
+ Check(ExitDialogInput(1, true, true, true) == ExitDialogAction::Back, "cancel takes priority");
 
  for (const bool pause : {false, true}) {
   const auto count = native_menu::OptionsOriginalCount(pause);
