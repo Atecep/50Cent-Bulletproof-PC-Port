@@ -12,6 +12,7 @@
 using kernel::R32;
 namespace {
 sofdec::FrameSnapshots video_frames;
+bool s_force_original_fmv_aspect = false;
 bool ReadableFrame(uint32_t address, uint32_t bytes) {
     for (uint64_t p = address & ~uint64_t(mem::kPage - 1);
          p < uint64_t(address) + bytes; p += mem::kPage)
@@ -34,7 +35,10 @@ X86_FUNC(sub_000882E0) {
         ctx.esp += 12; // thiscall, two stack arguments
         return;
     }
+    const bool prev_force_original = s_force_original_fmv_aspect;
+    s_force_original_fmv_aspect = true;
     __imp__sub_000882E0(ctx, base);
+    s_force_original_fmv_aspect = prev_force_original;
 }
 
 X86_EXTERN_FUNC(__imp__sub_0011AB20);
@@ -46,7 +50,7 @@ X86_FUNC(sub_0011AB20) {
         // crops the overhanging rows while the movie's UVs stay intact.
         constexpr float movieAspect = 4.0f / 3.0f;
         const float outputRatio = app::PresentationAspect() / movieAspect;
-        const bool fill = app::Get().fmv_aspect == app::FmvAspect::Fill;
+        const bool fill = !s_force_original_fmv_aspect && app::Get().fmv_aspect == app::FmvAspect::Fill;
         const uint32_t width = R32(0x00349460);
         const uint32_t height = R32(0x00349464);
         if (width && height) {

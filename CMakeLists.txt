@@ -1,7 +1,7 @@
 # 50 Cent: Bulletproof – PC Port
 
 cmake_minimum_required(VERSION 3.25)
-project(Bulletproof VERSION 0.8.2 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
+project(Bulletproof VERSION 0.8.3 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
 
 set(BULLETPROOF_PUBLIC_NAME "50 Cent: Bulletproof – PC Port")
 configure_file(src/common/bulletproof_metadata.h.in bulletproof_metadata.h @ONLY)

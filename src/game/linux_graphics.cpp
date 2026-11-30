@@ -20,6 +20,7 @@ X86_EXTERN_FUNC(__imp__sub_00052D80);
 X86_EXTERN_FUNC(__imp__sub_00068AD0);
 X86_EXTERN_FUNC(__imp__sub_0007C5B0);
 X86_EXTERN_FUNC(__imp__sub_001072C0);
+X86_EXTERN_FUNC(__imp__sub_001073D0);
 
 namespace {
 thread_local bool s_drawing_mission_world = false;
@@ -28,6 +29,25 @@ thread_local bool s_hiding_hud = false;
 thread_local int s_transform_depth = 0;
 thread_local uint32_t s_weapon_selector_group = 0;
 thread_local uint32_t s_steal_hold_decoration = 0;
+constexpr uint32_t kMissionCamera = 0x00334CF0;
+
+void CallWithGameplayFocal(X86Context& ctx, uint8_t* base, void (*original)(X86Context&, uint8_t*)) {
+    const uint32_t fovPercent = app::Get().fov_percent;
+    constexpr uint32_t cameraInputLocked = 0x0032301C;
+    constexpr uint32_t cinematicMode = 0x00323020;
+    const uint32_t camera = ctx.ecx;
+    if (fovPercent == 100 || !camera || base[cameraInputLocked] || kernel::R32(cinematicMode)) {
+        original(ctx, base);
+        return;
+    }
+
+    constexpr uint32_t cameraFocalOffset = 0x258;
+    const uint32_t originalFocalBits = kernel::R32(camera + cameraFocalOffset);
+    const float scaledFocal = std::bit_cast<float>(originalFocalBits) * (100.0f / static_cast<float>(fovPercent));
+    kernel::W32(camera + cameraFocalOffset, std::bit_cast<uint32_t>(scaledFocal));
+    original(ctx, base);
+    kernel::W32(camera + cameraFocalOffset, originalFocalBits);
+}
 
 constexpr const char* kHiddenHudGroupNames[] = {
     "lifeGroup",
@@ -240,25 +260,22 @@ X86_FUNC(sub_001072C0) {
         kernel::W32(ctx.esp + 4, 0x3ECCCCCDu);  // 0.4f
     }
 
-    const uint32_t fovPercent = app::Get().fov_percent;
-    constexpr uint32_t cameraInputLocked = 0x0032301C;
-    constexpr uint32_t cinematicMode = 0x00323020;
-    const uint32_t camera = ctx.ecx;
-    const bool cinematic = base[cameraInputLocked] != 0 || kernel::R32(cinematicMode) != 0;
-    if (fovPercent == 100 || !camera || cinematic) {
-        __imp__sub_001072C0(ctx, base);
-        return;
-    }
-
     // Scale the renderer's focal/zoom factor (+0x258) inversely with fov_percent so
     // sub_00122020 scales both m00 and m11 identically, preserving Hor+, model
     // proportions, and crosshair circularity.
-    constexpr uint32_t cameraFocalOffset = 0x258;
-    const uint32_t originalFocalBits = kernel::R32(camera + cameraFocalOffset);
-    const float scaledFocal = std::bit_cast<float>(originalFocalBits) * (100.0f / static_cast<float>(fovPercent));
-    kernel::W32(camera + cameraFocalOffset, std::bit_cast<uint32_t>(scaledFocal));
-    __imp__sub_001072C0(ctx, base);
-    kernel::W32(camera + cameraFocalOffset, originalFocalBits);
+    CallWithGameplayFocal(ctx, base, __imp__sub_001072C0);
+}
+
+X86_FUNC(sub_001073D0) {
+    const uint32_t caller = kernel::R32(ctx.esp);
+    if (s_drawing_mission_world && ctx.ecx == kMissionCamera && app::Widescreen() &&
+        (caller == 0x001100B1 || caller == 0x001101ED)) {
+        // The world pass reapplies its viewport after setting the gameplay FOV.
+        // Rebuilding the side planes must use that same focal value.
+        CallWithGameplayFocal(ctx, base, __imp__sub_001073D0);
+        return;
+    }
+    __imp__sub_001073D0(ctx, base);
 }
 
 X86_FUNC(sub_0001F7A0) {
@@ -273,6 +290,50 @@ X86_FUNC(sub_0001F7A0) {
 
     const float previous = d3d::ExchangeDrawHorizontalScale(0.75f);
     __imp__sub_0001F7A0(ctx, base);
+    d3d::ExchangeDrawHorizontalScale(previous);
+}
+
+X86_EXTERN_FUNC(__imp__sub_0011AF60);
+X86_FUNC(sub_0011AF60) {
+    // The bootstrap builds the legal/loading image in a 640x480 texture, then
+    // composites it via this pass. The later Legal_EN scene queues the same
+    // artwork on the full guest viewport.
+    constexpr uint32_t bootstrapLegalReturn = 0x00027EF1;
+    constexpr uint32_t legalScene = 0x00335F10;
+    constexpr uint32_t currentScreen = 0x00342B14;
+    constexpr uint32_t firstQueuedScreen = 0x00349260;
+    constexpr uint32_t queuedScreenCount = 0x00349488;
+    // The generic_loading screen queues its own render target when entering
+    // a mission.
+    constexpr uint32_t loadingScene = 0x00334280;
+    const uint32_t screen = kernel::R32(currentScreen);
+    const bool nativeScreen = kernel::R32(ctx.esp) == bootstrapLegalReturn ||
+        ((screen == legalScene || screen == loadingScene) && kernel::R32(queuedScreenCount) &&
+         kernel::R32(firstQueuedScreen) == screen);
+    const float aspect = app::PresentationAspect();
+    if (!nativeScreen || aspect <= 4.0f / 3.0f) {
+        __imp__sub_0011AF60(ctx, base);
+        return;
+    }
+    const float previous = d3d::ExchangeDrawHorizontalScale((4.0f / 3.0f) / aspect);
+    __imp__sub_0011AF60(ctx, base);
+    d3d::ExchangeDrawHorizontalScale(previous);
+}
+
+X86_EXTERN_FUNC(__imp__sub_000D3850);
+X86_FUNC(sub_000D3850) {
+    // The mission transition countdown draws the loading letters straight to
+    // the backbuffer. No screen is queued for the compositor on these frames.
+    constexpr uint32_t loadingCountdownReturn = 0x00086DB4;
+    constexpr float nativeAspect = 4.0f / 3.0f;
+    const float aspect = kernel::R32(ctx.esp) == loadingCountdownReturn
+        ? app::PresentationAspect() : nativeAspect;
+    if (aspect <= nativeAspect) {
+        __imp__sub_000D3850(ctx, base);
+        return;
+    }
+    const float previous = d3d::ExchangeDrawHorizontalScale(nativeAspect / aspect);
+    __imp__sub_000D3850(ctx, base);
     d3d::ExchangeDrawHorizontalScale(previous);
 }
 
