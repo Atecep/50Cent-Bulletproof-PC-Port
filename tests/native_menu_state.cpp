@@ -19,18 +19,21 @@ int main(){
  Check(ExitDialogInput(1, true, true, true) == ExitDialogAction::Back, "cancel takes priority");
 
  for (const bool pause : {false, true}) {
-  const auto count = native_menu::OptionsOriginalCount(pause);
-  Check(count == (pause ? 6 : 5), "Original scene widget count");
-  const char* labels[] = {"Controller", "Keyboard & Mouse", "Camera", "Audio/Video",
-                          "Customize Pager", pause ? "Codes" : "Credits", "Autosave"};
-  for (int row = 0; row <= count; ++row) {
+  const auto origCount = native_menu::OptionsOriginalCount(pause);
+  Check(origCount == (pause ? 6 : 5), "Original scene widget count");
+  const int count = origCount + 2;
+  const char* labels[] = {"Controller", "Keyboard & Mouse", "Camera", "Audio",
+                          "PC Port Settings", "Customize Pager", pause ? "Codes" : "Credits", "Autosave"};
+  for (int row = 0; row < count; ++row) {
    Check(std::string(native_menu::OptionsLabel(pause, row)) == labels[row], "Options order");
-   if (row != native_menu::OptionsKeyboardRow) {
-    Check(native_menu::OptionsWidgetRow(row) == (row == 0 ? 0 : row - 1),
+   if (row != native_menu::OptionsKeyboardRow && row != native_menu::OptionsPcPortRow) {
+    const int expectedWidget = row > native_menu::OptionsPcPortRow ? row - 2
+                             : row > native_menu::OptionsKeyboardRow ? row - 1 : row;
+    Check(native_menu::OptionsWidgetRow(row) == expectedWidget,
           "Original Options entry keeps its original activation widget");
    }
   }
-  Check(native_menu::OptionsLabel(pause, count + 1) == nullptr, "Options bounds");
+  Check(native_menu::OptionsLabel(pause, count) == nullptr, "Options bounds");
  }
 
  std::map<uint32_t,uint32_t> ram;

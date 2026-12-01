@@ -71,21 +71,25 @@ inline constexpr const char* MainMenuLabel(int row) {
 inline constexpr int OptionsOriginalCount(bool pause) { return pause ? 6 : 5; }
 
 inline constexpr int OptionsKeyboardRow = 1;
+inline constexpr int OptionsPcPortRow = 4;
 
-// Keyboard & Mouse shares Camera's highlight widget. Original entries
-// still activate their own widgets at the shifted screen positions.
+// Keyboard & Mouse and PC Port Settings share native highlight widgets.
+// Original entries still activate their own widgets at the shifted screen positions.
 inline constexpr int OptionsWidgetRow(int row) {
-    return row > OptionsKeyboardRow ? row - 1 : row;
+    if (row > OptionsPcPortRow) return row - 2;
+    if (row > OptionsKeyboardRow) return row - 1;
+    return row;
 }
 
 inline constexpr const char* OptionsLabel(bool pause, int row) {
-    if (row < 0 || row > OptionsOriginalCount(pause)) return nullptr;
+    const int count = OptionsOriginalCount(pause) + 2;
+    if (row < 0 || row >= count) return nullptr;
     constexpr const char* common[] = {
-        "Controller", "Keyboard & Mouse", "Camera", "Audio/Video", "Customize Pager"
+        "Controller", "Keyboard & Mouse", "Camera", "Audio", "PC Port Settings", "Customize Pager"
     };
-    if (row < 5) return common[row];
+    if (row < 6) return common[row];
     if (!pause) return "Credits";
-    return row == 5 ? "Codes" : "Autosave";
+    return row == 6 ? "Codes" : "Autosave";
 }
 
 inline constexpr bool IsOptions(uint32_t desc) {

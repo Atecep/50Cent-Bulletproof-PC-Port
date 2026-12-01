@@ -59,27 +59,12 @@ static const FpsPreset kFpsPresets[] = {
     {"120 FPS", 120},
 };
 
-// Secondary debug overlay state (hotkeys / combo only)
-static bool s_show_debug_menu = false;
 static bool s_initialized = false;
-static int s_debug_selection = 0;
 
-// Native audio rows 0–3, followed by the seven display rows 4–10.
-constexpr int kDisplayStart = 4;
-constexpr int kDisplayRows = 7;
-constexpr const char* kCinematicLabels[] = {
-    "Skip Intro Movies", "FMV Aspect Ratio", "Cinematic Black Borders",
-    "Field of View", "Hide HUD", "Texture Filtering", "Sharpening", "Anti-Aliasing",
-    "Corpse Duration"
-};
-constexpr int kCinematicRows = std::size(kCinematicLabels);
 constexpr int kControllerReferenceRows = 7;
 constexpr int kKeyboardReferenceRows = 6;
 
-static int s_av_nav_index = 0;
-static int s_av_page = 0;
 static int s_native_select = -1;
-static bool s_was_in_av_menu = false;
 
 // Controller settings and control reference
 static int s_controls_page = 0;
@@ -90,11 +75,19 @@ static bool s_was_in_controls_menu = false;
 static uint32_t s_kbm_descriptor = 0;
 static int s_kbm_transition = 0;
 
+// PC Port Settings submenu state
+enum class PcPortPage { Root, Display, Graphics, Cinematics, Gameplay };
+static uint32_t s_pc_descriptor = 0;
+static int s_pc_transition = 0;
+static PcPortPage s_pc_page = PcPortPage::Root;
+static int s_pc_nav_index = 0;
+static bool s_was_in_pc_menu = false;
+
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 bool s_binding_capture = false;
 const char* s_binding_prompt = "Press a key...";
 constexpr const char* kBindingActions[] = {
-    "Move Forward", "Move Backward", "Move Left", "Move Right",
+    "Move Forward", "Move Backward", "Move Left", "Move Right", "Walk",
     "Fire", "Jump", "Reload / Action", "Crouch", "Evade / Dive",
     "Grab / Hostage / Melee", "Heal / Painkiller", "Weapon Inventory"
 };
@@ -157,7 +150,7 @@ void QueueMenuSound(MenuSound sound) {
     }
 }
 
-enum class GameMenuState { None, AudioVideoMenu, CameraMenu, ControlsMenu, KeyboardMouseMenu, OptionsMenu, MainMenu };
+enum class GameMenuState { None, AudioVideoMenu, CameraMenu, ControlsMenu, KeyboardMouseMenu, PcPortSettingsMenu, OptionsMenu, MainMenu };
 static GameMenuState s_prev_menu_state = GameMenuState::None;
 
 static GameMenuState GetCurrentMenuState() {
@@ -172,6 +165,7 @@ static GameMenuState GetCurrentMenuState() {
     if (active_menu==0x00332B14) return GameMenuState::AudioVideoMenu;
     if (active_menu==0x003329AC) return GameMenuState::ControlsMenu;
     if (active_menu && active_menu == s_kbm_descriptor) return GameMenuState::KeyboardMouseMenu;
+    if (active_menu && active_menu == s_pc_descriptor) return GameMenuState::PcPortSettingsMenu;
     if (active_menu==0x00333384 || active_menu==0x00332A60 || active_menu==0x0033321C) return GameMenuState::CameraMenu;
     if (active_menu==0x003328F8 || active_menu==0x00332844) return GameMenuState::OptionsMenu;
     return GameMenuState::None;
@@ -231,7 +225,6 @@ bool HasPendingChanges() {
     if (kFpsPresets[s_pending_fps_idx].cap != cur.fps_cap) return true;
     if (std::string(kAspectOptions[s_pending_aspect_idx]) != cur.aspect_ratio) return true;
     if (s_pending_vsync != cur.vsync) return true;
-    if (uint32_t(s_pending_scale) != cur.render_percent) return true;
     return false;
 }
 
@@ -257,6 +250,7 @@ void ApplyPendingSettings() {
     // Start 15-second confirmation countdown
     s_confirming = true;
     s_confirm_selection = 0;  // Default to Keep Changes
+    s_native_select = 0;
     s_confirm_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
 }
 
@@ -267,6 +261,7 @@ void ConfirmNewSettings() {
     LOGI("graphics_menu: new display settings confirmed by user; saving to settings.toml");
     app::Save();
     s_confirming = false;
+    s_native_select = 0;
     SyncPendingWithActive();
 }
 
@@ -275,6 +270,7 @@ void RevertSettings() {
     app::Get() = s_revert_settings;
     app::ApplyDisplay();
     s_confirming = false;
+    s_native_select = 0;
     SyncPendingWithActive();
 }
 
@@ -361,20 +357,25 @@ int GraphicsMenu_TakeKeyboardTransition() {
     return result;
 }
 
+uint32_t GraphicsMenu_PcPortDescriptor() { return s_pc_descriptor; }
+void GraphicsMenu_SetPcPortDescriptor(uint32_t desc) { s_pc_descriptor = desc; }
+int GraphicsMenu_TakePcPortTransition() {
+    const auto result = s_pc_transition;
+    s_pc_transition = 0;
+    return result;
+}
+
 void GraphicsMenu_Init() {
     SyncPendingWithActive();
     s_initialized = true;
 }
 
 bool GraphicsMenu_IsOpen() {
-    return s_show_debug_menu || s_confirming;
+    return s_confirming;
 }
 
 void GraphicsMenu_SetOpen(bool open) {
-    s_show_debug_menu = open;
-    if (open) {
-        SyncPendingWithActive();
-    }
+    (void)open;
 }
 
 bool GraphicsMenu_GetInvertY() {
@@ -416,26 +417,8 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
     const auto physical_pad = pad;
     bool block_actions = s_action_release.Block(physical_pad.analog[0] > 128, physical_pad.analog[1] > 128);
 
-    // Toggle secondary debug overlay via Start + Back combo (only if D-pad is not pressed)
-    constexpr uint16_t kToggleCombo = 0x0030;
-    bool combo_down = ((pad.buttons & kToggleCombo) == kToggleCombo) && ((pad.buttons & 0x000F) == 0);
-    bool prev_down = ((s_prev_pad.buttons & kToggleCombo) == kToggleCombo) && ((s_prev_pad.buttons & 0x000F) == 0);
-    if (combo_down && !prev_down) {
-        s_show_debug_menu = !s_show_debug_menu;
-        if (s_show_debug_menu) {
-            SyncPendingWithActive();
-        }
-    }
-
     // Synchronize native Controls menu Camera Invert Y flag with settings.toml
     SyncNativeCameraInvertY();
-
-    // Standard Right Stick Camera Y:
-    // In SDL3 input (input.cpp:106), pushing stick UP produces positive ry, DOWN produces negative ry.
-    // In native exploration (sub_00091000) and aiming (sub_00094000):
-    // - Invert Y Axis OFF (flag 0x0032346E == 0, clean install default): guest applies ry directly -> Stick UP tilts camera UP (Modern Standard).
-    // - Invert Y Axis ON  (flag 0x0032346E == 1): guest negates ry (0 - ry) -> Stick UP tilts camera DOWN (Classic Inverted).
-    // No artificial bridge inversion is needed or desired.
 
     // Edge detection for D-pad & Left Stick
     bool up = ((pad.buttons & 0x0001) && !(s_prev_pad.buttons & 0x0001)) ||
@@ -453,8 +436,11 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
 
     // Confirmation Modal Navigation
     if (s_confirming) {
-        if (left && s_show_debug_menu) s_confirm_selection = 0;   // Keep Changes
-        if (right && s_show_debug_menu) s_confirm_selection = 1;  // Revert Now
+        if (up || down || left || right) {
+            s_confirm_selection = 1 - s_confirm_selection;  // Alternate exclusively between Keep Changes (0) and Revert (1)
+            s_native_select = 0;
+            QueueMenuSound((up || left) ? MenuSound::Up : MenuSound::Down);
+        }
 
         if (btn_a) {
             if (s_confirm_selection == 0) {
@@ -472,27 +458,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         if (!s_confirming) s_action_release.Arm();
 
         // Swallow gameplay inputs during confirmation
-        pad.buttons &= kToggleCombo;
-        std::memset(pad.analog, 0, sizeof(pad.analog));
-        pad.lx = pad.ly = pad.rx = pad.ry = 0;
-        s_prev_pad = physical_pad;
-        return;
-    }
-
-    // Secondary Debug Overlay Navigation
-    if (s_show_debug_menu) {
-        if (up) s_debug_selection = (s_debug_selection - 1 + 8) % 8;
-        if (down) s_debug_selection = (s_debug_selection + 1) % 8;
-        if (left) AdjustVideoSlot(s_debug_selection + 4, -1);
-        if (right) AdjustVideoSlot(s_debug_selection + 4, 1);
-        if (btn_a) {
-            if (s_debug_selection == 6 && HasPendingChanges()) ApplyPendingSettings();
-            else if (s_debug_selection == 5) CycleRenderScalePreset();
-            else AdjustVideoSlot(s_debug_selection + 4, 1);
-        }
-        if (btn_b) s_show_debug_menu = false;
-
-        pad.buttons &= kToggleCombo;
+        pad.buttons &= ~0x003F;
         std::memset(pad.analog, 0, sizeof(pad.analog));
         pad.lx = pad.ly = pad.rx = pad.ry = 0;
         s_prev_pad = physical_pad;
@@ -514,11 +480,12 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         s_exit_confirm_row = 0;
         s_native_select = -1;
         s_kbm_transition = 0;
+        s_pc_transition = 0;
         if (state == GameMenuState::None) {
             s_main_menu_row = -1;
-            s_was_in_av_menu = false; s_av_page = 0; s_av_nav_index = 0;
             s_was_in_controls_menu = false; s_controls_page = 0; s_controls_nav_index = 0;
             s_was_in_kbm_menu = false; s_kbm_page = 0; s_kbm_nav_index = 0;
+            s_was_in_pc_menu = false; s_pc_page = PcPortPage::Root; s_pc_nav_index = 0;
             s_was_in_options_menu = false; s_options_nav_index = 0; s_options_controller = 0;
         }
         s_prev_menu_state = state;
@@ -584,113 +551,168 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
             }
         }
     } else if (state == GameMenuState::AudioVideoMenu) {
-        if (!s_was_in_av_menu) {
-            s_was_in_av_menu = true; s_av_page = 0; s_av_nav_index = 0;
+        // Native Audio menu owns all 4 rows (SFX, Voice-Over, Music, Default).
+        pad.buttons &= ~0xF;
+        pad.lx = pad.ly = 0;
+        if (up) pad.buttons |= 1;
+        if (down) pad.buttons |= 2;
+        if (left) pad.buttons |= 4;
+        if (right) pad.buttons |= 8;
+    } else if (state == GameMenuState::PcPortSettingsMenu) {
+        if (!s_was_in_pc_menu) {
+            s_was_in_pc_menu = true;
+            s_pc_page = PcPortPage::Root;
+            s_pc_nav_index = 0;
+            s_native_select = 0;
             SyncPendingWithActive();
         }
         pad.buttons &= ~0xF;
         pad.lx = pad.ly = 0;
-        if (s_av_page == 0) {
-            const int slot = native_menu::SelectedSlot(
-                [](uint32_t a){return kernel::R32(a);},
-                [](uint32_t a){return *static_cast<const uint8_t*>(kernel::HostPtr(a));});
-            if (slot >= 0) s_av_nav_index = slot;
-            if ((down && s_av_nav_index == 3) || (up && s_av_nav_index == 0)) {
-                s_av_page = up ? 2 : 1;
-                s_av_nav_index = up ? (kCinematicRows - 1) : kDisplayStart;
+        pad.analog[0] = pad.analog[1] = 0;
+
+        auto backToRoot = [&](int rootRow) {
+            s_pc_page = PcPortPage::Root;
+            s_pc_nav_index = rootRow;
+            s_native_select = 0;
+            s_action_release.Arm();
+            QueueMenuSound(MenuSound::Back);
+        };
+
+        switch (s_pc_page) {
+        case PcPortPage::Root: {
+            constexpr int kRootRows = 4;
+            if (up || down) {
+                s_pc_nav_index = MoveMenuRow(s_pc_nav_index, kRootRows, up);
                 s_native_select = 0;
-                pad.analog[0] = 0;
                 QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
-            } else {
-                if (up) pad.buttons |= 1;
-                if (down) pad.buttons |= 2;
-                if (left) pad.buttons |= 4;
-                if (right) pad.buttons |= 8;
-            }
-            if (btn_b) SyncPendingWithActive();
-        } else if (s_av_page == 1) {
-            pad.analog[0] = 0;
-            if (btn_b) {
-                // The display page's Back action returns to the native audio rows.
-                s_av_page = 0;
-                s_av_nav_index = s_native_select = 3;
-                pad.analog[1] = 0;
+            } else if (btn_a) {
+                static constexpr PcPortPage kSubPages[] = {
+                    PcPortPage::Display, PcPortPage::Graphics, PcPortPage::Cinematics, PcPortPage::Gameplay
+                };
+                s_pc_page = kSubPages[s_pc_nav_index];
+                s_pc_nav_index = 0;
+                s_native_select = 0;
+                if (s_pc_page == PcPortPage::Display) SyncPendingWithActive();
+                s_action_release.Arm();
+                QueueMenuSound(MenuSound::Confirm);
+            } else if (btn_b) {
+                s_pc_transition = -1;
                 s_action_release.Arm();
                 QueueMenuSound(MenuSound::Back);
+            }
+            break;
+        }
+        case PcPortPage::Display: {
+            constexpr int kDisplayCount = 6;
+            if (btn_b) {
+                s_display_apply_failed = false;
+                SyncPendingWithActive();
+                backToRoot(0);
             } else if (up || down) {
-                const int row = s_av_nav_index - kDisplayStart;
-                if (up && row == 0) {
-                    s_av_page = 0;
-                    s_av_nav_index = s_native_select = 3;
-                } else if (down && row == kDisplayRows - 1) {
-                    s_av_page = 2;
-                    s_av_nav_index = s_native_select = 0;
-                } else {
-                    s_av_nav_index += up ? -1 : 1;
-                    s_native_select = 0;
-                }
+                s_pc_nav_index = MoveMenuRow(s_pc_nav_index, kDisplayCount, up);
+                s_native_select = 0;
                 QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
-            } else {
-                if ((left || right) && s_av_nav_index != kDisplayStart + 6) {
-                    if (AdjustVideoSlot(s_av_nav_index, left ? -1 : 1)) {
-                        QueueMenuSound(s_av_nav_index == kDisplayStart + 3 ? MenuSound::Toggle : MenuSound::Adjust);
-                    } else {
-                        QueueMenuSound(MenuSound::Invalid);
-                    }
+            } else if (left || right) {
+                if (s_pc_nav_index < 5 && AdjustVideoSlot(s_pc_nav_index + 4, left ? -1 : 1)) {
+                    QueueMenuSound(s_pc_nav_index == 3 ? MenuSound::Toggle : MenuSound::Adjust);
+                } else {
+                    QueueMenuSound(MenuSound::Invalid);
                 }
-                if (btn_a) {
+            } else if (btn_a) {
+                if (s_pc_nav_index == 5) {
                     if (HasPendingChanges()) {
                         ApplyPendingSettings();
                         QueueMenuSound(MenuSound::Confirm);
-                    } else if (s_av_nav_index == kDisplayStart + 6) {
+                    } else {
                         QueueMenuSound(MenuSound::Invalid);
                     }
+                } else if (AdjustVideoSlot(s_pc_nav_index + 4, 1)) {
+                    QueueMenuSound(s_pc_nav_index == 3 ? MenuSound::Toggle : MenuSound::Adjust);
                 }
             }
-        } else {
-            pad.analog[0] = 0;
-            if (btn_b || (up && s_av_nav_index == 0)) {
-                s_av_page = 1;
-                s_av_nav_index = kDisplayStart + kDisplayRows - 1;
-                s_native_select = 0;
-                if (btn_b) {
-                    pad.analog[1] = 0;
-                    s_action_release.Arm();
-                }
-                QueueMenuSound(btn_b ? MenuSound::Back : MenuSound::Up);
+            break;
+        }
+        case PcPortPage::Graphics: {
+            constexpr int kGraphicsCount = 4;
+            if (btn_b) {
+                backToRoot(1);
             } else if (up || down) {
-                if (down && s_av_nav_index == kCinematicRows - 1) {
-                    s_av_page = 0;
-                    s_av_nav_index = s_native_select = 0;
-                } else {
-                    s_av_nav_index += up ? -1 : 1;
-                    s_native_select = 0;
-                }
+                s_pc_nav_index = MoveMenuRow(s_pc_nav_index, kGraphicsCount, up);
+                s_native_select = 0;
                 QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
             } else if (btn_a || left || right) {
                 auto& settings = app::Get();
-                if (s_av_nav_index == 5 || s_av_nav_index == 6) {
-                    if (s_av_nav_index == 5) {
-                        constexpr uint32_t levels[] = {0, 2, 4, 8, 16};
-                        const int index = int(std::find(std::begin(levels), std::end(levels), settings.aniso) - std::begin(levels));
-                        settings.aniso = levels[(index + (left ? 4 : 1)) % 5];
+                if (s_pc_nav_index == 0) {
+                    const uint32_t prev = settings.render_percent;
+                    if (btn_a && !left && !right) {
+                        CycleRenderScalePreset();
                     } else {
-                        const int current = int(settings.sharpening_percent);
-                        const int next = btn_a && !left && !right ? (current + 10) % 110
-                            : std::clamp(current + (left ? -10 : 10), 0, 100);
-                        settings.sharpening_percent = uint32_t(next);
+                        s_pending_scale = std::clamp(int(settings.render_percent) + (left ? -10 : 10), 50, 200);
                     }
+                    settings.render_percent = uint32_t(s_pending_scale);
+                    if (settings.render_percent != prev) {
+                        app::Save();
+                        QueueMenuSound(MenuSound::Adjust);
+                    } else {
+                        QueueMenuSound(MenuSound::Invalid);
+                    }
+                } else if (s_pc_nav_index == 1) {
+                    constexpr uint32_t levels[] = {0, 2, 4, 8, 16};
+                    const int index = int(std::find(std::begin(levels), std::end(levels), settings.aniso) - std::begin(levels));
+                    settings.aniso = levels[(index + (left ? 4 : 1)) % 5];
                     app::Save();
                     QueueMenuSound(MenuSound::Adjust);
-                } else if (s_av_nav_index == 7) {
+                } else if (s_pc_nav_index == 2) {
+                    const int current = int(settings.sharpening_percent);
+                    const int next = btn_a && !left && !right ? (current + 10) % 110
+                        : std::clamp(current + (left ? -10 : 10), 0, 100);
+                    settings.sharpening_percent = uint32_t(next);
+                    if (int(settings.sharpening_percent) != current) {
+                        app::Save();
+                        QueueMenuSound(MenuSound::Adjust);
+                    } else {
+                        QueueMenuSound(MenuSound::Invalid);
+                    }
+                } else if (s_pc_nav_index == 3) {
                     settings.smaa = !settings.smaa;
                     app::Save();
                     QueueMenuSound(MenuSound::Toggle);
-                } else if (s_av_nav_index == 8) {
-                    settings.extended_corpse_duration = !settings.extended_corpse_duration;
-                    app::Save();
-                    QueueMenuSound(MenuSound::Toggle);
-                } else if (s_av_nav_index == 3) {
+                }
+            }
+            break;
+        }
+        case PcPortPage::Cinematics: {
+            constexpr int kCinematicsCount = 3;
+            if (btn_b) {
+                backToRoot(2);
+            } else if (up || down) {
+                s_pc_nav_index = MoveMenuRow(s_pc_nav_index, kCinematicsCount, up);
+                s_native_select = 0;
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
+            } else if (btn_a || left || right) {
+                auto& settings = app::Get();
+                switch (s_pc_nav_index) {
+                case 0: settings.skip_intro_movies = !settings.skip_intro_movies; break;
+                case 1: settings.fmv_aspect = settings.fmv_aspect == app::FmvAspect::Original
+                                                   ? app::FmvAspect::Fill : app::FmvAspect::Original; break;
+                case 2: settings.cinematic_black_borders = !settings.cinematic_black_borders; break;
+                }
+                app::Save();
+                QueueMenuSound(MenuSound::Toggle);
+            }
+            break;
+        }
+        case PcPortPage::Gameplay: {
+            constexpr int kGameplayCount = 3;
+            if (btn_b) {
+                backToRoot(3);
+            } else if (up || down) {
+                s_pc_nav_index = MoveMenuRow(s_pc_nav_index, kGameplayCount, up);
+                s_native_select = 0;
+                QueueMenuSound(up ? MenuSound::Up : MenuSound::Down);
+            } else if (btn_a || left || right) {
+                auto& settings = app::Get();
+                if (s_pc_nav_index == 0) {
                     const uint32_t previous = settings.fov_percent;
                     if (btn_a && !left && !right) {
                         settings.fov_percent = settings.fov_percent >= 120 ? 80 : settings.fov_percent + 5;
@@ -705,17 +727,14 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
                         QueueMenuSound(MenuSound::Invalid);
                     }
                 } else {
-                    switch (s_av_nav_index) {
-                    case 0: settings.skip_intro_movies = !settings.skip_intro_movies; break;
-                    case 1: settings.fmv_aspect = settings.fmv_aspect == app::FmvAspect::Original
-                                                       ? app::FmvAspect::Fill : app::FmvAspect::Original; break;
-                    case 2: settings.cinematic_black_borders = !settings.cinematic_black_borders; break;
-                    case 4: settings.hide_hud = !settings.hide_hud; break;
-                    }
+                    if (s_pc_nav_index == 1) settings.hide_hud = !settings.hide_hud;
+                    else settings.extended_corpse_duration = !settings.extended_corpse_duration;
                     app::Save();
                     QueueMenuSound(MenuSound::Toggle);
                 }
             }
+            break;
+        }
         }
     } else if (state == GameMenuState::ControlsMenu) {
         if (!s_was_in_controls_menu) {
@@ -913,7 +932,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         const auto desc = native_menu::Descriptor([](uint32_t a){return kernel::R32(a);});
         const bool is_pause = (desc == 0x00332844);
         const int max_visible = native_menu::OptionsOriginalCount(is_pause);
-        const int total_items = max_visible + 1;
+        const int total_items = max_visible + 2;
 
         if (!s_was_in_options_menu) {
             s_was_in_options_menu = true;
@@ -942,11 +961,17 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
             s_action_release.Arm();
             s_was_in_kbm_menu = false;
             QueueMenuSound(MenuSound::Confirm);
+        } else if (btn_a && s_options_nav_index == native_menu::OptionsPcPortRow) {
+            s_pc_transition = 1;
+            pad.analog[0] = 0;
+            s_action_release.Arm();
+            s_was_in_pc_menu = false;
+            QueueMenuSound(MenuSound::Confirm);
         }
     } else {
-        s_was_in_av_menu = false; s_av_page = 0; s_av_nav_index = 0;
         s_was_in_controls_menu = false; s_controls_page = 0; s_controls_nav_index = 0;
         s_was_in_kbm_menu = false; s_kbm_page = 0; s_kbm_nav_index = 0;
+        s_was_in_pc_menu = false; s_pc_page = PcPortPage::Root; s_pc_nav_index = 0;
         s_was_in_options_menu = false;
     }
 
@@ -955,6 +980,7 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
 }
 
 void GraphicsMenu_RenderUi(double fps) {
+    (void)fps;
     if (!s_initialized) {
         GraphicsMenu_Init();
     }
@@ -966,197 +992,11 @@ void GraphicsMenu_RenderUi(double fps) {
     }
 #endif
 
-    // Automated test hook for live resolution switching & confirmation validation
-    static bool s_test_triggered = false;
-    static auto s_launch_time = std::chrono::steady_clock::now();
-    if (!s_test_triggered) {
-        const char* test_target = std::getenv("BULLETPROOF_TEST_SWITCH_TO");
-        if (test_target) {
-            double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_launch_time).count();
-            if (el > 66.0) {  // reached 3D gameplay
-                s_test_triggered = true;
-                if (std::strcmp(test_target, "1080p") == 0) {
-                    s_pending_preset = 2;
-                    SetPendingResolution({1920, 1080});
-                    ApplyPendingSettings();
-                } else if (std::strcmp(test_target, "720p") == 0) {
-                    s_pending_preset = 1;
-                    SetPendingResolution({1280, 720});
-                    ApplyPendingSettings();
-                } else if (std::strcmp(test_target, "1440p") == 0) {
-                    s_pending_preset = 3;
-                    SetPendingResolution({2560, 1440});
-                    ApplyPendingSettings();
-                } else if (std::strcmp(test_target, "4k") == 0) {
-                    s_pending_preset = 4;
-                    SetPendingResolution({3840, 2160});
-                    ApplyPendingSettings();
-                }
-            }
-        }
-    }
-
-    // Secondary debug overlay hotkey toggles: F1, F2, F10
-    if (ImGui::IsKeyPressed(ImGuiKey_F1, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_F2, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_F10, false)) {
-        s_show_debug_menu = !s_show_debug_menu;
-        if (s_show_debug_menu) {
-            SyncPendingWithActive();
-        }
-    }
-
-    if (s_show_debug_menu && ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !s_confirming) {
-        s_show_debug_menu = false;
-    }
-
-    // Confirmation Modal Window (15-second auto-revert countdown)
+    // Confirmation auto-revert countdown (15 seconds)
     if (s_confirming) {
-        auto now = std::chrono::steady_clock::now();
-        int remaining_sec = int(std::chrono::duration_cast<std::chrono::seconds>(s_confirm_deadline - now).count());
-        if (remaining_sec < 0) remaining_sec = 0;
-
-        if (now >= s_confirm_deadline) {
+        if (std::chrono::steady_clock::now() >= s_confirm_deadline) {
             RevertSettings();
-        } else if (s_show_debug_menu) {
-            ImGui::SetNextWindowSize(ImVec2(480, 230), ImGuiCond_Appearing);
-            ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f),
-                                    ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-
-            ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-                                     ImGuiWindowFlags_AlwaysAutoResize;
-            if (ImGui::Begin("Confirm Display Settings", nullptr, flags)) {
-                ImGui::Spacing();
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Display settings have been updated!");
-                ImGui::Spacing();
-                ImGui::Text("Do you want to keep these changes?");
-                ImGui::Spacing();
-                ImGui::TextColored(ImVec4(0.9f, 0.5f, 0.4f, 1.0f), "Reverting automatically in %d seconds...", remaining_sec);
-                ImGui::Spacing();
-                ImGui::Separator();
-                ImGui::Spacing();
-
-                // Keep Changes button (Selection 0)
-                bool sel_keep = (s_confirm_selection == 0);
-                if (sel_keep) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.70f, 0.35f, 1.0f));
-                if (ImGui::Button("(A) Keep Changes", ImVec2(210, 40)) || (sel_keep && ImGui::IsKeyPressed(ImGuiKey_Enter))) {
-                    ConfirmNewSettings();
-                }
-                if (sel_keep) ImGui::PopStyleColor();
-
-                ImGui::SameLine();
-
-                // Revert Now button (Selection 1)
-                bool sel_revert = (s_confirm_selection == 1);
-                if (sel_revert) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.25f, 0.25f, 1.0f));
-                if (ImGui::Button("(B) Revert Now", ImVec2(180, 40)) || (sel_revert && ImGui::IsKeyPressed(ImGuiKey_Enter))) {
-                    RevertSettings();
-                }
-                if (sel_revert) ImGui::PopStyleColor();
-
-                ImGui::End();
-            }
         }
-    }
-
-
-
-    // Secondary Debug Overlay Window (F1/F2/F10 or Start + Back only)
-    if (s_show_debug_menu) {
-        ImGui::SetNextWindowSize(ImVec2(620, 560), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f),
-                                ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
-        ImGuiWindowFlags win_flags = ImGuiWindowFlags_NoCollapse;
-
-        if (ImGui::Begin("50 Cent: Bulletproof – PC Port - Debug Graphics Overlay", &s_show_debug_menu, win_flags)) {
-            const auto& cur = app::Get();
-            app::Mode out = app::Output();
-            app::Mode desk = app::Desktop();
-            float scale = app::RenderScale(480);
-            uint32_t target_w = uint32_t(std::lround(640 * scale));
-            uint32_t target_h = uint32_t(std::lround(480 * scale));
-
-            ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Performance: %.1f FPS", fps);
-            ImGui::SameLine(320);
-            ImGui::Text("Desktop: %ux%u", desk.width, desk.height);
-
-            ImGui::Text("Output Resolution: %ux%u", out.width, out.height);
-            ImGui::SameLine(320);
-            ImGui::Text("3D Render Target: %ux%u", target_w, target_h);
-
-            ImGui::Text("Aspect: %s (%s)", cur.aspect_ratio.c_str(), app::Widescreen() ? "Widescreen 16:9" : "Standard 4:3");
-            ImGui::SameLine(320);
-            ImGui::Text("VSync: %s", cur.vsync ? "Enabled" : "Disabled");
-
-            ImGui::Separator();
-            ImGui::Spacing();
-
-            auto DrawMenuRow = [&](int item, const char* label, const char* value_text, const char* extra = nullptr) {
-                bool selected = (item == s_debug_selection);
-                ImGui::Selectable("##row", selected, ImGuiSelectableFlags_None, ImVec2(0, 32));
-                ImGui::SameLine(20);
-
-                ImGui::TextColored(selected ? ImVec4(1.0f, 0.92f, 0.4f, 1.0f) : ImVec4(0.85f, 0.88f, 0.92f, 1.0f),
-                                   "%s%s:", selected ? "> " : "  ", label);
-                ImGui::SameLine(240);
-                ImGui::TextColored(selected ? ImVec4(0.4f, 0.95f, 1.0f, 1.0f) : ImVec4(0.7f, 0.85f, 0.95f, 1.0f),
-                                   "< %s >", value_text);
-                if (extra) {
-                    ImGui::SameLine(420);
-                    ImGui::TextDisabled("%s", extra);
-                }
-            };
-
-            const auto current_res_preview = PendingResolutionLabel();
-            DrawMenuRow(0, "1. Resolution", current_res_preview.c_str());
-
-            int mode_idx = int(s_pending_mode);
-            const char* current_mode_preview = (mode_idx >= 0 && mode_idx < 3) ? kDisplayModeNames[mode_idx] : "Unknown";
-            DrawMenuRow(1, "2. Display Mode", current_mode_preview);
-
-            DrawMenuRow(2, "3. Frame Rate Lock", kFpsPresets[s_pending_fps_idx].label);
-
-            DrawMenuRow(3, "4. Vertical Sync", s_pending_vsync ? "Enabled" : "Disabled");
-
-            const char* aspect_extra = (s_pending_aspect_idx == 1) ? "(4:3 Pillarboxed)" :
-                                       ((s_pending_aspect_idx == 2) ? "(16:9 Widescreen)" : "(Follows monitor)");
-            DrawMenuRow(4, "5. Aspect Ratio", kAspectOptions[s_pending_aspect_idx], aspect_extra);
-
-            char scale_buf[32];
-            std::snprintf(scale_buf, sizeof(scale_buf), "%d%%", s_pending_scale);
-            DrawMenuRow(5, "6. 3D Render Scale", scale_buf, "(50% - 200%)");
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-
-            bool has_changes = HasPendingChanges();
-            if (has_changes) {
-                if (ImGui::Button("(A) Apply Changes", ImVec2(180, 40))) {
-                    ApplyPendingSettings();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Discard", ImVec2(100, 40))) {
-                    SyncPendingWithActive();
-                }
-            } else {
-                ImGui::BeginDisabled();
-                ImGui::Button("No Changes", ImVec2(180, 40));
-                ImGui::EndDisabled();
-            }
-
-            ImGui::SameLine();
-            if (ImGui::Button("(B) Close Overlay", ImVec2(160, 40))) {
-                s_show_debug_menu = false;
-            }
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f),
-                               "Gamepad: (D-Pad) Navigate/Adjust | (A) Select/Apply | (B) Close");
-            ImGui::TextDisabled("Toggle Hotkeys: F1, F2, F10 | Controller Combo: Start + Back");
-        }
-        ImGui::End();
     }
 }
 
@@ -1170,55 +1010,11 @@ std::vector<int> GraphicsMenu_TakePendingSounds() {
     return out;
 }
 bool GraphicsMenu_NativeText(int role, bool value, std::string& text) {
-    if (GetCurrentMenuState()!=GameMenuState::AudioVideoMenu) return false;
-    if (role==4) {
-        text=s_confirming ? "Confirm Display" : "Audio/Video ("+std::to_string(s_av_page+1)+"/3)";
+    (void)value;
+    if (GetCurrentMenuState() != GameMenuState::AudioVideoMenu) return false;
+    if (role == 4) {
+        text = "Audio";
         return true;
-    }
-    if (role==6 && s_av_page && !s_confirming) { text=s_av_page == 2 ? "Back to Display" : "Back to Audio"; return true; }
-    if (role==5) {
-        if (s_confirming) { text="Keep Changes"; return true; }
-        if (s_av_page==0) return false;
-        text = s_av_page == 2 ? ((s_av_nav_index == 3 || s_av_nav_index == 5 || s_av_nav_index == 6) ? "Adjust" : "Toggle") : "Apply";
-        return true;
-    }
-    if (role<0 || role>3 || (s_av_page==0 && !s_confirming)) return false;
-    if (s_confirming) {
-        if (!value && role >= 2) {
-            if (input::DesktopUsesKeyboardPrompts()) text = role == 2 ? "Keep Changes (Enter)" : "Revert (Esc)";
-            else if (controller_icons::ShowingPlayStation()) text = role == 2 ? "Keep Changes \x01" : "Revert \x04";
-            else text = role == 2 ? "Keep Changes (A)" : "Revert (B)";
-            return true;
-        }
-        int seconds=std::max(0,int(std::chrono::duration_cast<std::chrono::seconds>(s_confirm_deadline-std::chrono::steady_clock::now()).count())+1);
-        const auto& cur=app::Get();
-        const bool high_fps = (cur.fps_cap > 60);
-        if (high_fps) {
-            const std::string labels[]={
-                "Frame Rate",
-                "Higher frame rates may affect gameplay.",
-                "",
-                ""
-            };
-            const std::string values[]={
-                std::to_string(cur.fps_cap) + " FPS",
-                "",
-                std::to_string(seconds) + " sec",
-                ""
-            };
-            text=value?values[role]:labels[role];
-            return true;
-        } else {
-            const std::string labels[]={"Resolution","Window Mode","",""};
-            const std::string values[]={
-                (cur.width>0 && cur.height>0?std::to_string(cur.width)+"x"+std::to_string(cur.height):"Auto"),
-                kDisplayModeNames[int(cur.display_mode)],
-                std::to_string(seconds)+" sec",
-                ""
-            };
-            text=value?values[role]:labels[role];
-            return true;
-        }
     }
     return false;
 }
@@ -1252,8 +1048,46 @@ bool MainMenu_ExitSelected() {
     return s_main_menu_row == native_menu::ExitGameRow;
 }
 
-bool OptionsMenu_ShiftHighlight() {
-    return s_options_nav_index > native_menu::OptionsKeyboardRow;
+int OptionsMenu_HighlightOffset() {
+    if (s_options_nav_index > native_menu::OptionsPcPortRow) return 2;
+    if (s_options_nav_index > native_menu::OptionsKeyboardRow) return 1;
+    return 0;
+}
+
+bool PcPortMenu_NativeText(int role, bool is_value, std::string& text) {
+    (void)is_value;
+    if (GetCurrentMenuState() != GameMenuState::PcPortSettingsMenu) return false;
+    if (s_confirming) {
+        if (role == 10) { text = "Confirm Display"; return true; }
+        if (role == 11) { text = s_confirm_selection == 0 ? "Keep Changes" : "Revert"; return true; }
+        if (role == 12) { text = "Revert"; return true; }
+        return false;
+    }
+    if (role == 10) {
+        switch (s_pc_page) {
+        case PcPortPage::Root: text = "PC Port Settings"; break;
+        case PcPortPage::Display: text = "Display"; break;
+        case PcPortPage::Graphics: text = "Graphics"; break;
+        case PcPortPage::Cinematics: text = "Cinematics"; break;
+        case PcPortPage::Gameplay: text = "Gameplay"; break;
+        }
+        return true;
+    }
+    if (role == 11) {
+        switch (s_pc_page) {
+        case PcPortPage::Root: text = "Select"; break;
+        case PcPortPage::Display: text = s_pc_nav_index == 5 ? "Apply" : (s_pc_nav_index == 3 ? "Toggle" : "Adjust"); break;
+        case PcPortPage::Graphics: text = s_pc_nav_index == 3 ? "Toggle" : "Adjust"; break;
+        case PcPortPage::Cinematics: text = "Toggle"; break;
+        case PcPortPage::Gameplay: text = s_pc_nav_index == 0 ? "Adjust" : "Toggle"; break;
+        }
+        return true;
+    }
+    if (role == 12) {
+        text = "Back";
+        return true;
+    }
+    return false;
 }
 
 bool KeyboardMouseMenu_NativeText(int role, bool is_value, std::string& text) {
@@ -1342,9 +1176,15 @@ GraphicsMenuRows GraphicsMenu_CompactRows() {
     case GameMenuState::MainMenu:
         if (s_exit_confirming) return {3, 1 + s_exit_confirm_row, 0};
         break;
-    case GameMenuState::AudioVideoMenu:
-        if (!s_confirming && s_av_page == 1) return {kDisplayRows, s_av_nav_index - kDisplayStart, 1};
-        if (!s_confirming && s_av_page == 2) return {kCinematicRows, s_av_nav_index, 1.25f, 0.80f};
+    case GameMenuState::PcPortSettingsMenu:
+        if (s_confirming) return {4, 2 + s_confirm_selection, 1};
+        switch (s_pc_page) {
+        case PcPortPage::Root: return {4, s_pc_nav_index, 1};
+        case PcPortPage::Display: return {6, s_pc_nav_index, 1.5f, 0.90f};
+        case PcPortPage::Graphics: return {4, s_pc_nav_index, 1};
+        case PcPortPage::Cinematics: return {3, s_pc_nav_index, 1};
+        case PcPortPage::Gameplay: return {3, s_pc_nav_index, 1};
+        }
         break;
     case GameMenuState::ControlsMenu:
         if (s_controls_page) return {kControllerReferenceRows, s_controls_nav_index, 1};
@@ -1371,29 +1211,84 @@ std::string GraphicsMenu_CompactRowText(int row, bool value) {
         };
         return (row >= 0 && row < 3) ? kExitConfirmRows[row] : std::string{};
     }
-    case GameMenuState::AudioVideoMenu: {
-        if (s_av_page == 2) {
-            const auto& settings = app::Get();
-            const std::string values[] = {settings.skip_intro_movies ? "On" : "Off",
-                                          settings.fmv_aspect == app::FmvAspect::Fill ? "Fill" : "Original",
-                                          settings.cinematic_black_borders ? "On" : "Off",
-                                          std::to_string(settings.fov_percent) + "%",
-                                          settings.hide_hud ? "On" : "Off",
-                                          settings.aniso ? std::to_string(settings.aniso) + "x Anisotropic" : "Default",
-                                          std::to_string(settings.sharpening_percent) + "%",
-                                          settings.smaa ? "SMAA" : "Off",
-                                          settings.extended_corpse_duration ? "Extended" : "Default"};
-            return value ? values[row] : kCinematicLabels[row];
+    case GameMenuState::PcPortSettingsMenu: {
+        if (s_confirming) {
+            const int seconds = std::max(0, int(std::chrono::duration_cast<std::chrono::seconds>(
+                s_confirm_deadline - std::chrono::steady_clock::now()).count()) + 1);
+            const auto& cur = app::Get();
+            const bool high_fps = (cur.fps_cap > 60);
+            const std::string labels[] = {
+                high_fps ? "Frame Rate" : "Resolution",
+                high_fps ? "Higher frame rates may affect gameplay." : "Window Mode",
+                "Keep Changes",
+                "Revert"
+            };
+            const std::string values[] = {
+                high_fps ? (std::to_string(cur.fps_cap) + " FPS")
+                         : (cur.width > 0 && cur.height > 0 ? std::to_string(cur.width) + "x" + std::to_string(cur.height) : "Auto"),
+                high_fps ? "" : kDisplayModeNames[int(cur.display_mode)],
+                std::to_string(seconds) + " sec",
+                ""
+            };
+            return (row >= 0 && row < 4) ? (value ? values[row] : labels[row]) : std::string{};
         }
-        const char* labels[] = {"Resolution", "Window Mode", "Frame Rate Lock", "V-Sync",
-                                "Aspect Ratio", "Render Scale", "Apply Changes"};
-        const std::string values[] = {
-            PendingResolutionLabel(),
-            kDisplayModeNames[int(s_pending_mode)], kFpsPresets[s_pending_fps_idx].label,
-            s_pending_vsync ? "On" : "Off", kAspectOptions[s_pending_aspect_idx],
-            std::to_string(s_pending_scale)+"%", s_display_apply_failed ? "Mode unavailable" : HasPendingChanges() ? "Ready" : "--"
-        };
-        return value ? values[row] : labels[row];
+        const auto& settings = app::Get();
+        switch (s_pc_page) {
+        case PcPortPage::Root: {
+            static constexpr const char* kRootLabels[] = {"Display", "Graphics", "Cinematics", "Gameplay"};
+            if (value) return ">";
+            return (row >= 0 && row < 4) ? kRootLabels[row] : std::string{};
+        }
+        case PcPortPage::Display: {
+            static constexpr const char* kDisplayLabels[] = {
+                "Resolution", "Window Mode", "Frame Rate Lock", "V-Sync", "Aspect Ratio", "Apply Changes"
+            };
+            const std::string values[] = {
+                PendingResolutionLabel(),
+                kDisplayModeNames[int(s_pending_mode)],
+                kFpsPresets[s_pending_fps_idx].label,
+                s_pending_vsync ? "On" : "Off",
+                kAspectOptions[s_pending_aspect_idx],
+                s_display_apply_failed ? "Mode unavailable" : (HasPendingChanges() ? "Ready" : "--")
+            };
+            return (row >= 0 && row < 6) ? (value ? values[row] : kDisplayLabels[row]) : std::string{};
+        }
+        case PcPortPage::Graphics: {
+            static constexpr const char* kGraphicsLabels[] = {
+                "Render Scale", "Texture Filtering", "Sharpening (CAS)", "Anti-Aliasing"
+            };
+            const std::string values[] = {
+                std::to_string(settings.render_percent) + "%",
+                settings.aniso ? std::to_string(settings.aniso) + "x Anisotropic" : "Default",
+                std::to_string(settings.sharpening_percent) + "%",
+                settings.smaa ? "SMAA" : "Off"
+            };
+            return (row >= 0 && row < 4) ? (value ? values[row] : kGraphicsLabels[row]) : std::string{};
+        }
+        case PcPortPage::Cinematics: {
+            static constexpr const char* kCinematicsLabels[] = {
+                "Skip Intro Movies", "FMV Aspect Ratio", "Cinematic Black Borders"
+            };
+            const std::string values[] = {
+                settings.skip_intro_movies ? "On" : "Off",
+                settings.fmv_aspect == app::FmvAspect::Fill ? "Fill" : "Original",
+                settings.cinematic_black_borders ? "On" : "Off"
+            };
+            return (row >= 0 && row < 3) ? (value ? values[row] : kCinematicsLabels[row]) : std::string{};
+        }
+        case PcPortPage::Gameplay: {
+            static constexpr const char* kGameplayLabels[] = {
+                "Field of View", "Hide HUD", "Corpse Duration"
+            };
+            const std::string values[] = {
+                std::to_string(settings.fov_percent) + "%",
+                settings.hide_hud ? "On" : "Off",
+                settings.extended_corpse_duration ? "Extended" : "Default"
+            };
+            return (row >= 0 && row < 3) ? (value ? values[row] : kGameplayLabels[row]) : std::string{};
+        }
+        }
+        return {};
     }
     case GameMenuState::ControlsMenu: {
         const char* labels[] = {"Move / Camera", "Crouch / Fire", "Reload / Cover", "Jump / Evade",

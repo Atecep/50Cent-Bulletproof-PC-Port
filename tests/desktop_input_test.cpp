@@ -507,6 +507,28 @@ static void TestRemapping() {
     Key(SDL_SCANCODE_RETURN, false);
     input::ResetDesktopBindings();
     assert(input::GetDesktopBindings()[0] == SDL_SCANCODE_W);
+    assert(input::GetDesktopBindings()[static_cast<unsigned>(DesktopAction::Walk)] == SDL_SCANCODE_LALT);
+    assert(input::DesktopBindingName(DesktopAction::Walk) == "Left Alt");
+    input::SetMouseCapturedForTest(true);
+    Key(SDL_SCANCODE_W, true);
+    assert(input::DesktopPad().lx == 0 && input::DesktopPad().ly == 32767);
+    Key(SDL_SCANCODE_LALT, true);
+    assert(input::DesktopPad().lx == 0 && input::DesktopPad().ly == 21626);
+    Key(SDL_SCANCODE_D, true);
+    assert(input::DesktopPad().lx == 15292 && input::DesktopPad().ly == 15292);
+    Key(SDL_SCANCODE_LALT, false);
+    assert(input::DesktopPad().lx == 23170 && input::DesktopPad().ly == 23170);
+    Key(SDL_SCANCODE_D, false);
+    Key(SDL_SCANCODE_W, false);
+    assert(input::AssignDesktopBinding(DesktopAction::Walk, SDL_SCANCODE_V) == BindingResult::Applied);
+    Key(SDL_SCANCODE_W, true);
+    Key(SDL_SCANCODE_V, true);
+    assert(input::DesktopPad().lx == 0 && input::DesktopPad().ly == 21626);
+    Key(SDL_SCANCODE_V, false);
+    Key(SDL_SCANCODE_W, false);
+    input::SetMouseCapturedForTest(false);
+    input::ResetDesktopBindings();
+    assert(input::GetDesktopBindings()[static_cast<unsigned>(DesktopAction::Walk)] == SDL_SCANCODE_LALT);
 }
 
 namespace logx {

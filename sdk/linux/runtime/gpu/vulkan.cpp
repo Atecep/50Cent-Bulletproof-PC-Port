@@ -46,6 +46,17 @@
 #include "gpu/smaa/AreaTex.h"
 #include "gpu/smaa/SearchTex.h"
 #include "smaa_hlsl.h"
+#include "cas_hlsl.h"
+#define A_CPU 1
+#if defined(__GNUC__) || defined(__clang__)
+#define A_GCC 1
+#endif
+#include "gpu/cas/ffx_a.h"
+#include "gpu/cas/ffx_cas.h"
+#undef A_CPU
+#ifdef A_GCC
+#undef A_GCC
+#endif
 #include "gpu/spirv.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
@@ -282,7 +293,7 @@ struct PsoKey {
 };
 uint32_t SimpleState(const State& s, uint32_t method) { return s.simple[method >> 2]; }
 const char* kBlitHlsl = R"(
-cbuffer B : register(b1) { float4 uvrect; float4 opts; float4 detail; };
+cbuffer B : register(b1) { float4 uvrect; float4 opts; };
 Texture2D img : register(t0); Texture2D lut : register(t1);
 SamplerState ls : register(s0); SamplerState ps : register(s1);
 struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
@@ -291,15 +302,6 @@ O vs(uint id : SV_VertexID) { O o; float2 t = float2((id << 1) & 2, id & 2);
 float4 psmain(O i) : SV_Target { float4 c = 0; int n = max((int)opts.z, 1); float2 px = fwidth(i.uv);
     for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) c += img.SampleLevel(ls, i.uv + px * ((float2(x, y) + 0.5) / n - 0.5), 0);
     c /= n * n;
-    if (detail.x > 0) {
-        float3 a = img.SampleLevel(ls, i.uv - float2(px.x, 0), 0).rgb;
-        float3 b = img.SampleLevel(ls, i.uv + float2(px.x, 0), 0).rgb;
-        float3 d = img.SampleLevel(ls, i.uv - float2(0, px.y), 0).rgb;
-        float3 e = img.SampleLevel(ls, i.uv + float2(0, px.y), 0).rgb;
-        float3 low = min(c.rgb, min(min(a,b), min(d,e)));
-        float3 high = max(c.rgb, max(max(a,b), max(d,e)));
-        c.rgb = clamp(c.rgb + detail.x * (c.rgb - (a+b+d+e)*0.25), low, high);
-    }
     c.rgb *= opts.w;
     if (opts.x > 0) c.rgb = float3(lut.Sample(ps, float2(c.r, 0.5)).r, lut.Sample(ps, float2(c.g, 0.5)).g, lut.Sample(ps, float2(c.b, 0.5)).b);
     return float4(c.rgb, opts.y > 0 ? c.a : 1); }
@@ -434,7 +436,7 @@ private:
     void BlitInto(Target& dst, ImageRes& src, const float uv[4], bool gamma, bool alpha, uint32_t taps, float mul, bool over);
     void BlitToImage(VkFormat rtvFormat, uint32_t w, uint32_t h, ImageRes& src, const float uv[4],
                      bool gamma, bool alpha, uint32_t taps, float mul, bool over, const std::array<float, 4>* viewportRect,
-                     bool swap = false, float sharpening = 0);
+                     bool swap = false);
     ImageRes ShrinkImage(ImageRes& src, uint32_t w, uint32_t h, uint32_t taps, float mul, ImageRes* reuse = nullptr);
     bool ReadBackImage(ImageRes& src, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
     void AuditTransfers();
@@ -497,6 +499,9 @@ private:
     bool pipelineCacheDirty_ = false;
     ImageRes smaaAreaTex_, smaaSearchTex_, smaaEdges_, smaaBlend_;
     std::array<VkPipeline, 3> smaaPipelines_{};
+    VkPipeline casPipeline_ = VK_NULL_HANDLE;
+    VkPipeline EnsureCasPipeline(VkFormat rtv);
+    void RunCas(Target& target, float sharpness);
     VkDescriptorPool imguiPool_ = VK_NULL_HANDLE;
     VkFormat depthFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;
     float maxAnisotropy_ = 1;
@@ -2227,7 +2232,7 @@ void VulkanBackend::PrepareBlitSource(ImageRes& src, bool gamma) {
     Transition(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (gamma) Transition(lut_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
-void VulkanBackend::BlitToImage(VkFormat rtvFormat, uint32_t w, uint32_t h, ImageRes& src, const float uv[4], bool gamma, bool alpha, uint32_t taps, float mul, bool over, const std::array<float, 4>* viewportRect, bool swap, float sharpening) {
+void VulkanBackend::BlitToImage(VkFormat rtvFormat, uint32_t w, uint32_t h, ImageRes& src, const float uv[4], bool gamma, bool alpha, uint32_t taps, float mul, bool over, const std::array<float, 4>* viewportRect, bool swap) {
     // Caller has begun the destination render pass and called PrepareBlitSource.
     VkPipeline pipe = EnsureBlitPipeline(rtvFormat, over, false, swap); if (!pipe) return;
     // The gamma branch is dynamic in this shader, so its descriptor must be
@@ -2237,7 +2242,7 @@ void VulkanBackend::BlitToImage(VkFormat rtvFormat, uint32_t w, uint32_t h, Imag
     { VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; si.magFilter = si.minFilter = VK_FILTER_LINEAR; si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; si.maxLod = VK_LOD_CLAMP_NONE; samplers[0] = GetSampler(si, 4);
       si.magFilter = si.minFilter = VK_FILTER_NEAREST; si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST; samplers[1] = GetSampler(si, 5); }
     Alloc cb = UploadAlloc(256, 256); if (!cb.cpu) return;
-    float cc[12] = {uv[0], uv[1], uv[2], uv[3], gamma ? 1.0f : 0, alpha ? 1.0f : 0, float(taps), mul, sharpening};
+    float cc[8] = {uv[0], uv[1], uv[2], uv[3], gamma ? 1.0f : 0, alpha ? 1.0f : 0, float(taps), mul};
     std::memcpy(cb.cpu, cc, sizeof(cc));
     VkDescriptorSet set = AllocDrawSet(cb.buffer, cb.off, cb.buffer, cb.off, stages, samplers); if (!set) { LOG_FIRST(16, "vulkan: blit dropped, no descriptor set (rtv %d %ux%u present %llu)", int(rtvFormat), w, h, (unsigned long long)presents_); return; }
     vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -2477,23 +2482,136 @@ void VulkanBackend::RunSmaa(Target& target) {
     boundRt_ = boundDs_ = nullptr;
 }
 
+VkPipeline VulkanBackend::EnsureCasPipeline(VkFormat rtv) {
+    if (casPipeline_) return casPipeline_;
+
+    static constexpr const char* kCasVs = R"(
+struct O { float4 p : SV_Position; };
+O CasVS(uint id : SV_VertexID) {
+    O o; float2 t = float2((id << 1) & 2, id & 2);
+    o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+)";
+    static constexpr const char* kCasPsPrefix = R"(
+cbuffer B : register(b1) { uint4 const0; uint4 const1; int4 bounds; };
+Texture2D img : register(t0);
+#define A_GPU 1
+#define A_HLSL 1
+)";
+    static constexpr const char* kCasPsMid = R"(
+AF3 CasLoad(ASU2 p) {
+    ASU2 cp = clamp(p, ASU2(0, 0), bounds.xy);
+    return img.Load(int3(cp, 0)).rgb;
+}
+void CasInput(inout AF1 r, inout AF1 g, inout AF1 b) {
+    // g_buffers[1] is VK_FORMAT_B8G8R8A8_UNORM holding gamma-encoded color;
+    // convert to linear via AMD's gamma 2.0 approximation before CAS filtering.
+    r *= r; g *= g; b *= b;
+}
+)";
+    static constexpr const char* kCasPsSuffix = R"(
+struct O { float4 p : SV_Position; };
+float4 CasPS(O i) : SV_Target {
+    ASU2 ip = ASU2(i.p.xy);
+    AF3 c;
+    CasFilter(c.r, c.g, c.b, ip, const0, const1, true);
+    c = sqrt(max(c, AF3(0.0, 0.0, 0.0)));
+    AF1 a = img.Load(int3(clamp(ip, ASU2(0, 0), bounds.xy), 0)).a;
+    return float4(c, a);
+}
+)";
+    const std::string ffxA(reinterpret_cast<const char*>(kFfxAHlslBytes));
+    const std::string ffxCas(reinterpret_cast<const char*>(kFfxCasHlslBytes));
+    const std::string psSrc = std::string(kCasPsPrefix) + ffxA + "\n" + kCasPsMid + ffxCas + "\n" + kCasPsSuffix;
+
+    uint64_t h;
+    VkShaderModule vs = CompileModule(kCasVs, "CasVS", false, h);
+    VkShaderModule ps = CompileModule(psSrc, "CasPS", true, h);
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (vs && ps) {
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vp.viewportCount = 1; vp.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE;
+        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkPipelineColorBlendAttachmentState cb{}; cb.colorWriteMask = 0xF;
+        VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cbs.attachmentCount = 1; cbs.pAttachments = &cb;
+        VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dyns{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dyns.dynamicStateCount = 2; dyns.pDynamicStates = dyn;
+        VkPipelineShaderStageCreateInfo stages[2]{};
+        stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT; stages[0].module = vs; stages[0].pName = "CasVS";
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = ps; stages[1].pName = "CasPS";
+        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        ci.stageCount = 2; ci.pStages = stages; ci.pVertexInputState = &vi; ci.pInputAssemblyState = &ia;
+        ci.pViewportState = &vp; ci.pRasterizationState = &rs; ci.pMultisampleState = &ms;
+        ci.pDepthStencilState = &dss; ci.pColorBlendState = &cbs; ci.pDynamicState = &dyns;
+        ci.layout = pipelineLayout_;
+        ci.renderPass = RenderPassFor(rtv, VK_FORMAT_UNDEFINED, true, false);
+        vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &ci, nullptr, &pipe);
+    }
+    if (pipe) {
+        ++g_vkPerf.psos;
+        pipelineCacheDirty_ = true;
+    }
+    casPipeline_ = pipe;
+    return pipe;
+}
+
+void VulkanBackend::RunCas(Target& target, float sharpness) {
+    VkPipeline pipe = EnsureCasPipeline(target.res.format);
+    if (!pipe) return;
+    // Sample a snapshot so CAS never reads its own color attachment.
+    auto source = Feedback(target);
+    if (!source.Valid()) return;
+    PrepareBlitSource(source, false);
+
+    struct CasConsts {
+        uint32_t const0[4];
+        uint32_t const1[4];
+        int32_t bounds[4];
+    } cc{};
+    CasSetup(cc.const0, cc.const1, sharpness,
+             float(target.w), float(target.h),
+             float(target.w), float(target.h));
+    cc.bounds[0] = int32_t(target.w) - 1;
+    cc.bounds[1] = int32_t(target.h) - 1;
+
+    Alloc cb = UploadAlloc(sizeof(cc), 256);
+    if (!cb.cpu) return;
+    std::memcpy(cb.cpu, &cc, sizeof(cc));
+
+    DrawTextures stages;
+    stages.view[0] = source.SampleView();
+    std::array<VkSampler, 4> samplers{nullSampler_, nullSampler_, nullSampler_, nullSampler_};
+    VkDescriptorSet set = AllocDrawSet(cb.buffer, cb.off, cb.buffer, cb.off, stages, samplers, sizeof(cc));
+    if (!set || !BeginTargetPass(&target, nullptr)) return;
+    vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdBindDescriptorSets(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &set, 0, nullptr);
+    VkViewport vp{0, float(target.h), float(target.w), -float(target.h), 0, 1};
+    vkCmdSetViewport(Cmd(), 0, 1, &vp);
+    VkRect2D sc{{0, 0}, {target.w, target.h}};
+    vkCmdSetScissor(Cmd(), 0, 1, &sc);
+    vkCmdDraw(Cmd(), 3, 1, 0, 0);
+    EndPass();
+}
+
 void VulkanBackend::Sharpen(const Surface& scene, uint32_t percent, bool smaa) {
     if (!percent && !smaa) return;
     auto* target = FindTarget(scene, false);
     if (!target || !target->drawn) return;
 
     if (smaa) RunSmaa(*target);
-    if (!percent) return;
-
-    // Sample a snapshot so the shader never reads its own color attachment.
-    auto source = Feedback(*target);
-    if (!source.Valid()) return;
-    PrepareBlitSource(source, false);
-    if (!BeginTargetPass(target, nullptr)) return;
-    constexpr float uv[] = {0, 0, 1, 1};
-    BlitToImage(target->res.format, target->w, target->h, source, uv,
-                false, true, 1, 1.f, false, nullptr, false, percent / 100.f);
-    EndPass();
+    if (percent) RunCas(*target, percent / 100.0f);
     boundRt_ = boundDs_ = nullptr;
 }
 
@@ -3110,6 +3228,7 @@ void VulkanBackend::Destroy() {
     for (auto& [k, p] : pipelines_) if (p) vkDestroyPipeline(device_, p, nullptr);
     for (auto& [k, p] : blitPipelines_) if (p) vkDestroyPipeline(device_, p, nullptr);
     for (auto p : smaaPipelines_) if (p) vkDestroyPipeline(device_, p, nullptr);
+    if (casPipeline_) vkDestroyPipeline(device_, casPipeline_, nullptr);
     for (auto& [k, m] : modules_) if (m) vkDestroyShaderModule(device_, m, nullptr);
     for (auto& [k, s] : samplers_) if (s) vkDestroySampler(device_, s, nullptr);
     if (nullSampler_) vkDestroySampler(device_, nullSampler_, nullptr);

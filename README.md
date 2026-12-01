@@ -17,14 +17,15 @@ An unofficial native PC port of the original Xbox game for Windows and Linux, po
 
 ### Graphics & Display
 
-- **Vulkan renderer:** High-resolution rendering with adjustable 3D render scale and VSync.
+- **Vulkan renderer:** High-resolution rendering with adjustable 3D render scale (50–200%) and VSync.
 - **Up to 120 FPS:** Select between 30, 60, 90 and 120 FPS, with game timing adapted for higher frame rates.
 - **Up to 4K:** Eight resolution presets across widescreen (16:9) and classic (4:3) aspect ratios.
-- **Widescreen support:** Corrected widescreen rendering with proper 3D proportions, HUD scaling and positioning.
+- **Widescreen support:** Hor+ widescreen rendering with corrected object visibility, proper 3D proportions, HUD scaling and positioning.
 - **Anisotropic filtering:** Adjustable texture filtering up to 16x.
-- **Anti-aliasing:** Optional SMAA 1x for smoother edges.
-- **Image sharpening:** Adjustable sharpening for improved image clarity.
+- **Anti-aliasing:** Optional SMAA 1x High for smoother edges.
+- **AMD FidelityFX CAS:** Adjustable Contrast Adaptive Sharpening (0–100%) for improved image clarity.
 - **Display modes:** Windowed, borderless and fullscreen.
+- **Native PC settings menu:** Dedicated PC Port Settings menu integrated into the original pager interface.
 
 ### Controls & Interface
 
@@ -37,7 +38,7 @@ An unofficial native PC port of the original Xbox game for Windows and Linux, po
 ### Gameplay & Audio
 
 - **Skip intro movies:** Optional automatic skipping of startup videos.
-- **FMV aspect ratio:** Switch between Original and Fill presentation modes.
+- **FMV aspect ratio:** Switch between Original and Fill presentation modes for campaign FMVs. Startup movies, logos, age rating screens and loading screens preserve their original 4:3 presentation.
 - **Cinematic black borders:** Option to disable black borders during in-engine cutscenes.
 - **Extended corpse duration:** Optional longer corpse persistence while preserving native entity limits.
 - **Enhanced audio compatibility:** Improved DirectSound support, including amplitude and pitch envelopes, audio filtering and 3D sound.
@@ -52,6 +53,21 @@ An unofficial native PC port of the original Xbox game for Windows and Linux, po
 - **Improved stability:** Runtime fixes, crash diagnostics and automatic log preservation.
 
 ![Gameplay screenshot](docs/images/gameplay.png)
+
+## In-game settings
+
+PC-specific settings are integrated directly into the game's original pager interface.
+
+| Menu | Available settings |
+| --- | --- |
+| **Options → Keyboard & Mouse** | Mouse sensitivity, remappable controls and walking key |
+| **Options → Audio** | Sound effects, voice-over and music volume |
+| **Options → PC Port Settings → Display** | Resolution, window mode, frame rate limit, VSync and aspect ratio |
+| **Options → PC Port Settings → Graphics** | Render scale, anisotropic filtering, FidelityFX CAS and SMAA |
+| **Options → PC Port Settings → Cinematics** | Skip intro movies, FMV aspect ratio and cinematic black borders |
+| **Options → PC Port Settings → Gameplay** | Field of view, HUD visibility and corpse duration |
+
+Existing settings and key bindings are preserved when updating from previous versions.
 
 ## Supported resolutions
 
@@ -75,6 +91,8 @@ Get the latest available build from [GitHub Releases](https://github.com/Atecep/
 Subsequent launches reuse the compiled game files. Saves, settings and the compiled game are stored locally in `userdata/`. Keep this folder when moving or updating your installation.
 
 **You must provide your own supported copy of the game. No original game files are included.**
+
+> **Important:** The GNU Sources archive and GitHub's automatic Source Code archives are intended for developers and are not playable builds. Download the Windows `.zip` or Linux `.tar.xz` portable package instead.
 
 ## System requirements
 

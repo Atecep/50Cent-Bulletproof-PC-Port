@@ -17,6 +17,8 @@ X86_EXTERN_FUNC(__imp__sub_00053680);
 X86_EXTERN_FUNC(__imp__sub_000FB700);
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 X86_EXTERN_FUNC(__imp__sub_00051B40);
+X86_EXTERN_FUNC(__imp__sub_000FB270);
+X86_EXTERN_FUNC(__imp__sub_000FBAE0);
 X86_EXTERN_FUNC(__imp__sub_00123900);
 #endif
 namespace {
@@ -31,6 +33,7 @@ bool compact_highlight = false;
 uint32_t Read(uint32_t a){return R32(a);}
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 thread_local uint32_t keyboardFont = 0;
+thread_local bool keyboardShadow = false;
 thread_local std::string_view keyboardCaption;
 thread_local std::string_view keyboardCaptionSecond;
 enum class PdaButton { Confirm, Back, Secondary, Tertiary };
@@ -49,7 +52,7 @@ const PdaCaption* FindPdaCaption(uint32_t node) {
 void DiscoverHostCaption(uint32_t descriptor, uint32_t node, const PdaCaption& caption) {
     if (descriptor == 0x00332B14 && (caption.button == PdaButton::Confirm || caption.button == PdaButton::Back)) {
         roles.insert_or_assign(node, Role{caption.button == PdaButton::Confirm ? 5 : 6, false, caption.style});
-    } else if (descriptor == 0x003329AC || descriptor == GraphicsMenu_KeyboardDescriptor()) {
+    } else if (descriptor == 0x003329AC || descriptor == GraphicsMenu_KeyboardDescriptor() || descriptor == GraphicsMenu_PcPortDescriptor()) {
         if (caption.button == PdaButton::Confirm || caption.button == PdaButton::Back) {
             roles.insert_or_assign(node, Role{caption.button == PdaButton::Confirm ? 11 : 12, false, caption.style});
         }
@@ -71,7 +74,8 @@ bool AddPdaKey(X86Context& ctx, uint8_t* base, uint32_t descriptor, PdaButton bu
     Control control = Control::A;
     switch (button) {
     case PdaButton::Confirm:
-        if (hasReplacement && text == "Adjust" && descriptor == GraphicsMenu_KeyboardDescriptor())
+        if (hasReplacement && text == "Adjust" &&
+            (descriptor == GraphicsMenu_KeyboardDescriptor() || descriptor == GraphicsMenu_PcPortDescriptor()))
             control = Control::Adjust;
         break;
     case PdaButton::Back: control = Control::B; break;
@@ -110,7 +114,9 @@ bool Active(){
     const uint32_t pagerState = Read(0x00329A10);
     if (pagerState != 1 && pagerState != 2) return false;
     const auto desc = native_menu::Descriptor(Read);
-    return desc == native_menu::MainMenuDescriptor || desc == 0x00332B14 || desc == 0x003329AC || (desc && desc == GraphicsMenu_KeyboardDescriptor()) || desc == 0x003328F8 || desc == 0x00332844;
+    return desc == native_menu::MainMenuDescriptor || desc == 0x00332B14 || desc == 0x003329AC ||
+           (desc && (desc == GraphicsMenu_KeyboardDescriptor() || desc == GraphicsMenu_PcPortDescriptor())) ||
+           desc == 0x003328F8 || desc == 0x00332844;
 }
 uint32_t FindWidget(X86Context& ctx, uint32_t controller, int index) {
     const auto saved = ctx;
@@ -147,8 +153,8 @@ void Select(X86Context& ctx, const GraphicsMenuRows& rows) {
     if (widget) {
         ctx.ecx = controller;
         const auto descriptor = R32(controller + 12);
-        const bool shift = (descriptor == native_menu::MainMenuDescriptor && MainMenu_ExitSelected()) ||
-                           (native_menu::IsOptions(descriptor) && OptionsMenu_ShiftHighlight());
+        const int shift = (descriptor == native_menu::MainMenuDescriptor && MainMenu_ExitSelected())
+            ? 1 : (native_menu::IsOptions(descriptor) ? OptionsMenu_HighlightOffset() : 0);
         const float offset = rows.count ? (rows.selected * rows.row_scale - rows.top_margin_rows) : float(shift);
         const auto node = R32(widget + 4);
         if (offset != 0.0f && node) {
@@ -177,25 +183,18 @@ void PlayPendingSounds(X86Context& ctx) {
     }
 }
 
-void KeyboardTransition(X86Context& ctx, uint8_t* base) {
-    const int transition = GraphicsMenu_TakeKeyboardTransition();
-    if (!transition) return;
+void PushHostPagerSubmenu(X86Context& ctx, uint8_t* base, uint32_t descriptorOut, uint32_t controllerOut,
+                          void (*setDescriptor)(uint32_t)) {
     constexpr uint32_t manager = 0x0032A170;
     constexpr uint32_t pagerDescriptor = 0x00332BC8;
     const auto parent = native_menu::Controller(Read);
     const auto active = native_menu::Descriptor(Read);
-    const auto saved = ctx;
-    if (transition < 0 && active == GraphicsMenu_KeyboardDescriptor()) {
-        ctx.ecx = manager;
-        kernel::CallGuest(ctx, 0x00049FC0, {});
-        ctx = saved;
-        return;
-    }
-    if (transition != 1 || !parent || !native_menu::IsOptions(active) ||
+    if (!parent || !native_menu::IsOptions(active) ||
         R32(manager + 0xC) >= R32(manager + 0x10)) return;
 
     // Resolve the scene's pager template exactly as the original open-widget
     // handler 4A220 does, without activating the Customize widget.
+    const auto saved = ctx;
     ctx.ecx = R32(parent + 8);
     const auto widget = kernel::CallGuest(ctx, 0x000495C0, {R32(active + 0x34)});
     ctx = saved;
@@ -208,21 +207,44 @@ void KeyboardTransition(X86Context& ctx, uint8_t* base) {
     ctx = saved;
     if (!original || R32(original + 0xC) != pagerDescriptor) return;
 
-    static uint32_t descriptor = mem::AllocSystem(0xAC, 16);
-    static uint32_t controller = mem::AllocSystem(0x18, 16);
-    if (!descriptor || !controller) return;
-    std::memcpy(base + descriptor, base + pagerDescriptor, 0xAC);
-    std::memcpy(base + controller, base + original, 0x18);
-    kernel::W32(controller + 4, R32(original));
-    kernel::W32(controller + 0xC, descriptor);
+    std::memcpy(base + descriptorOut, base + pagerDescriptor, 0xAC);
+    std::memcpy(base + controllerOut, base + original, 0x18);
+    kernel::W32(controllerOut + 4, R32(original));
+    kernel::W32(controllerOut + 0xC, descriptorOut);
     // Settings actions belong to the host. The original pager callbacks
     // remain on its own controller, including wallpaper and ring mode.
-    kernel::W32(controller + 0x10, 0);
-    kernel::W32(controller + 0x14, 0);
-    GraphicsMenu_SetKeyboardDescriptor(descriptor);
+    kernel::W32(controllerOut + 0x10, 0);
+    kernel::W32(controllerOut + 0x14, 0);
+    setDescriptor(descriptorOut);
     ctx.ecx = manager;
-    kernel::CallGuest(ctx, 0x00049F20, {controller});
+    kernel::CallGuest(ctx, 0x00049F20, {controllerOut});
     ctx = saved;
+}
+
+void SubmenuTransition(X86Context& ctx, uint8_t* base) {
+    constexpr uint32_t manager = 0x0032A170;
+    const auto active = native_menu::Descriptor(Read);
+    auto handle = [&](int transition, uint32_t currentDesc, void (*setDesc)(uint32_t),
+                      uint32_t& descStorage, uint32_t& ctrlStorage) {
+        if (!transition) return;
+        if (transition < 0 && active && active == currentDesc) {
+            const auto saved = ctx;
+            ctx.ecx = manager;
+            kernel::CallGuest(ctx, 0x00049FC0, {});
+            ctx = saved;
+            return;
+        }
+        if (transition != 1) return;
+        if (!descStorage) descStorage = mem::AllocSystem(0xAC, 16);
+        if (!ctrlStorage) ctrlStorage = mem::AllocSystem(0x18, 16);
+        if (descStorage && ctrlStorage) {
+            PushHostPagerSubmenu(ctx, base, descStorage, ctrlStorage, setDesc);
+        }
+    };
+    static uint32_t kbmDesc = 0, kbmCtrl = 0;
+    static uint32_t pcDesc = 0, pcCtrl = 0;
+    handle(GraphicsMenu_TakeKeyboardTransition(), GraphicsMenu_KeyboardDescriptor(), GraphicsMenu_SetKeyboardDescriptor, kbmDesc, kbmCtrl);
+    handle(GraphicsMenu_TakePcPortTransition(), GraphicsMenu_PcPortDescriptor(), GraphicsMenu_SetPcPortDescriptor, pcDesc, pcCtrl);
 }
 
 }
@@ -248,7 +270,7 @@ X86_FUNC(sub_00051B40) {
 // The expanded lists replay the first native label/value TextNodes at the
 // original row stride. No scene nodes are inserted into the guest controller.
 bool DrawCompactRows(X86Context& ctx, uint8_t* base, uint32_t node, const Role& role, const GraphicsMenuRows& rows, uint32_t descriptor) {
-    const int nativeRows = descriptor == GraphicsMenu_KeyboardDescriptor() ? 3 : 4;
+    const int nativeRows = (descriptor == GraphicsMenu_KeyboardDescriptor() || descriptor == GraphicsMenu_PcPortDescriptor()) ? 3 : 4;
     if (!rows.count || role.row < 0 || role.row >= nativeRows || !menu_row_spacing) return false;
     if (role.row != 0) return true;
 
@@ -296,7 +318,7 @@ X86_FUNC(sub_00053680) {
 #if defined(__linux__) || defined(XBE_VK_TARGET)
     SyncPagerPrompt(ctx, base);
 #endif
-    KeyboardTransition(ctx, base);
+    SubmenuTransition(ctx, base);
     PlayPendingSounds(ctx);
     const auto node=ctx.ecx;
     const auto descriptor = native_menu::Descriptor(Read);
@@ -344,12 +366,17 @@ X86_FUNC(sub_00053680) {
             has_replacement = ControlsMenu_NativeText(it->second.row, it->second.value, value);
         } else if ((desc && desc == GraphicsMenu_KeyboardDescriptor())) {
             has_replacement = KeyboardMouseMenu_NativeText(it->second.row, it->second.value, value);
+        } else if ((desc && desc == GraphicsMenu_PcPortDescriptor())) {
+            has_replacement = PcPortMenu_NativeText(it->second.row, it->second.value, value);
         } else if (desc == 0x003328F8 || desc == 0x00332844) {
             const int physicalRow = it->second.row - 20;
-            if (physicalRow >= 0 && physicalRow < 5) {
-                const int row = physicalRow == 0 ? 0 : physicalRow + 1;
-                value = native_menu::OptionsLabel(desc == 0x00332844, row);
-                has_replacement = true;
+            if (physicalRow >= 0 && physicalRow < 6) {
+                const int row = physicalRow >= 3 ? physicalRow + 2
+                              : (physicalRow >= 1 ? physicalRow + 1 : 0);
+                if (const char* label = native_menu::OptionsLabel(desc == 0x00332844, row)) {
+                    value = label;
+                    has_replacement = true;
+                }
             }
         }
     }
@@ -394,8 +421,18 @@ X86_FUNC(sub_00053680) {
     const bool options = native_menu::IsOptions(descriptor);
     const char* extraLabel = nullptr;
     float extraOffset = 0;
-    if (options && row == 20 + native_menu::OptionsKeyboardRow) {
+    float realOffset = 0;
+    if (options && row == 21) {
         extraLabel = native_menu::OptionsLabel(false, native_menu::OptionsKeyboardRow);
+        realOffset = menu_row_spacing;
+    } else if (options && row == 22) {
+        realOffset = menu_row_spacing;
+    } else if (options && row == 23) {
+        extraLabel = native_menu::OptionsLabel(false, native_menu::OptionsPcPortRow);
+        extraOffset = menu_row_spacing;
+        realOffset = 2.0f * menu_row_spacing;
+    } else if (options && (row == 24 || row == 25)) {
+        realOffset = 2.0f * menu_row_spacing;
     } else if (descriptor == native_menu::MainMenuDescriptor && row == native_menu::ExitGameRow - 1) {
         extraLabel = native_menu::MainMenuLabel(native_menu::ExitGameRow);
         extraOffset = menu_row_spacing;
@@ -423,8 +460,8 @@ X86_FUNC(sub_00053680) {
         }
     }
     // 52D80 assembles the text transform using the local Y translation.
-    const bool shift = (options && row > 20 && row <= 25) || extraOffset != 0;
-    if (options && shift) setY(menu_row_spacing);
+    const bool shift = realOffset != 0.0f || extraOffset != 0.0f;
+    if (realOffset != 0.0f) setY(realOffset);
     else if (shift) kernel::W32(node + 0x44, y);
     __imp__sub_00053680(ctx,base);
     if (shift) kernel::W32(node + 0x44, y);
@@ -470,8 +507,8 @@ X86_FUNC(sub_000FB700) {
                     role=last_label;is_value=true;last_label=-1;
                 }
                 if(role>=0)roles[text_node]={role,is_value,R32(text_node+0xDC)};
-            } else if ((desc && desc == GraphicsMenu_KeyboardDescriptor())) {
-                // Keyboard & Mouse uses the original PDA scene text nodes.
+            } else if (desc && (desc == GraphicsMenu_KeyboardDescriptor() || desc == GraphicsMenu_PcPortDescriptor())) {
+                // Host-driven submenus reuse the original Customize Pager PDA scene text nodes.
                 const char* labels[]={"Ring Mode","Wallpaper","Default"};
                 int role=-1;bool is_value=false;
                 // The wallpaper value and the reset action can both read "Default".
@@ -519,31 +556,59 @@ X86_FUNC(sub_000FB700) {
     }
 #if defined(__linux__) || defined(XBE_VK_TARGET)
     const auto previousFont = keyboardFont;
+    const auto previousShadow = keyboardShadow;
     keyboardFont = controller_icons::ShowingKeyboard() ? ctx.ecx : 0;
+    keyboardShadow = keyboardFont != 0 && R32(ctx.esp) == 0x00053A95u;
 #endif
     __imp__sub_000FB700(ctx,base);
 #if defined(__linux__) || defined(XBE_VK_TARGET)
     keyboardFont = previousFont;
+    keyboardShadow = previousShadow;
 #endif
 }
 
 #if defined(__linux__) || defined(XBE_VK_TARGET)
+X86_FUNC(sub_000FBAE0) {
+    // TextBox (0x000551C0) draws wrapped PDA/tutorial text in two passes:
+    // shadow first (0x000554C7) and foreground second (0x00055550).
+    const auto previousShadow = keyboardShadow;
+    keyboardShadow = controller_icons::ShowingKeyboard() && R32(ctx.esp) == 0x000554C7u;
+    __imp__sub_000FBAE0(ctx, base);
+    keyboardShadow = previousShadow;
+}
+
+X86_FUNC(sub_000FB270) {
+    // Wrapped line renderer used by sub_000FBAE0; ECX holds the active font.
+    const auto previousFont = keyboardFont;
+    keyboardFont = controller_icons::ShowingKeyboard() ? ctx.ecx : 0;
+    __imp__sub_000FB270(ctx, base);
+    keyboardFont = previousFont;
+}
+
 X86_FUNC(sub_00123900) {
-    // FB700 draws its special characters through this sprite call. The
+    // FB700 and FB270 draw special characters through this sprite call. The
     // queued character record retains the original font table entry.
-    if (keyboardFont && R32(ctx.esp) == 0x000FBA98) {
+    const uint32_t caller = R32(ctx.esp);
+    if (keyboardFont && (caller == 0x000FBA98u || caller == 0x000FB56Fu)) {
         const auto entry = R32(ctx.esi + 4);
         const auto index = (entry - keyboardFont) / 12;
         if (index >= 1 && index <= 9 && (entry - keyboardFont) % 12 == 0) {
-            std::string label;
-            if (index == 1 && !keyboardCaption.empty()) label = keyboardCaption;
-            else if (index == 4 && !keyboardCaptionSecond.empty()) label = keyboardCaptionSecond;
-            else if (auto control = prompts::ControlFromGlyph(static_cast<char>(index)))
-                label = prompts::KeyboardLabel({prompts::Context::Gameplay, *control});
-            const auto arg = [&](uint32_t offset) { return uint16_t(R32(ctx.esp + offset)); };
-            if (controller_icons::QueueKeyboardIcon(label, int16_t(arg(4)), int16_t(arg(8)), arg(16), arg(20))) {
+            if (keyboardShadow) {
+                // Suppress the drop-shadow pass (53A95 / 554C7) so keyboard icons are drawn once.
                 ctx.esp += 4;
                 return;
+            }
+            if (caller == 0x000FBA98u) {
+                std::string label;
+                if (index == 1 && !keyboardCaption.empty()) label = keyboardCaption;
+                else if (index == 4 && !keyboardCaptionSecond.empty()) label = keyboardCaptionSecond;
+                else if (auto control = prompts::ControlFromGlyph(static_cast<char>(index)))
+                    label = prompts::KeyboardLabel({prompts::Context::Gameplay, *control});
+                const auto arg = [&](uint32_t offset) { return uint16_t(R32(ctx.esp + offset)); };
+                if (controller_icons::QueueKeyboardIcon(label, int16_t(arg(4)), int16_t(arg(8)), arg(16), arg(20))) {
+                    ctx.esp += 4;
+                    return;
+                }
             }
         }
     }

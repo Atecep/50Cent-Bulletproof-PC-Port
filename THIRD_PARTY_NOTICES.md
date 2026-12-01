@@ -17,6 +17,27 @@ Keep the complete license texts and applicable copyright notices with the source
 | Zydis 4.1.1 | MIT. [Zydis license](https://github.com/zyantific/zydis/blob/v4.1.1/LICENSE) |
 | Zycore | MIT. Use the notice from the submodule revision selected by Zydis 4.1.1. [Zydis submodule record](https://github.com/zyantific/zydis/tree/v4.1.1/dependencies) |
 | SMAA (Subpixel Morphological Antialiasing) | MIT. Reference `SMAA.hlsl`, `AreaTex.h`, and `SearchTex.h` by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, and Diego Gutierrez (`sdk/linux/runtime/gpu/smaa/`). [SMAA repository](https://github.com/iryoku/smaa) |
+| AMD FidelityFX CAS (Contrast Adaptive Sharpening) | MIT. Standalone `ffx_a.h` and `ffx_cas.h` by Advanced Micro Devices, Inc. (`sdk/linux/runtime/gpu/cas/`). [FidelityFX-CAS repository](https://github.com/GPUOpen-Effects/FidelityFX-CAS) |
+
+### AMD FidelityFX CAS MIT notice
+
+```text
+Copyright (c) 2017-2019 Advanced Micro Devices, Inc. All rights reserved.
+Copyright (c) <2014> <Michal Drobot>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
 
 ## Portable and platform components
 

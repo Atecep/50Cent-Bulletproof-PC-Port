@@ -20,7 +20,7 @@ std::mutex lock;
 std::array<bool, SDL_SCANCODE_COUNT> keys{};
 std::array<bool, SDL_SCANCODE_COUNT> pressed{};
 constexpr DesktopBindings defaults{SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A,
-    SDL_SCANCODE_D, -SDL_BUTTON_LEFT, SDL_SCANCODE_SPACE, SDL_SCANCODE_R,
+    SDL_SCANCODE_D, SDL_SCANCODE_LALT, -SDL_BUTTON_LEFT, SDL_SCANCODE_SPACE, SDL_SCANCODE_R,
     SDL_SCANCODE_LCTRL, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_F, SDL_SCANCODE_Q, SDL_SCANCODE_TAB};
 DesktopBindings bindings = defaults;
 std::array<bool, SDL_BUTTON_X2 + 1> mouseDown{};
@@ -334,7 +334,8 @@ Pad DesktopPad() {
     if (gameplay) {
         const int x = int(bound(DesktopAction::Right, false)) - int(bound(DesktopAction::Left, false));
         const int y = int(bound(DesktopAction::Forward, false)) - int(bound(DesktopAction::Backward, false));
-        const int magnitude = x && y ? 23170 : 32767;
+        const bool walking = bound(DesktopAction::Walk, false);
+        const int magnitude = walking ? (x && y ? 15292 : 21626) : (x && y ? 23170 : 32767);
         pad.lx = int16_t(x * magnitude);
         pad.ly = int16_t(y * magnitude);
         pad.analog[0] = bound(DesktopAction::Jump) ? 255 : 0;

@@ -38,15 +38,20 @@ std::vector<int> GraphicsMenu_TakePendingSounds();
 // Native Controls submenu text handler (replaces labels, values, titles and hints)
 bool ControlsMenu_NativeText(int role, bool is_value, std::string& text);
 
-// Native Keyboard & Mouse submenu text handler
+// Native Keyboard & Mouse and PC Port Settings submenu text handlers
 bool KeyboardMouseMenu_NativeText(int role, bool is_value, std::string& text);
+bool PcPortMenu_NativeText(int role, bool is_value, std::string& text);
 
-// Native Options menu text handler (manages independent entries: Controls, Camera, Audio/Video, Customize, KBM, Credits/Codes/Autosave)
-bool OptionsMenu_ShiftHighlight();
+// Native Options menu highlight row offset (accounts for Keyboard & Mouse and PC Port Settings)
+int OptionsMenu_HighlightOffset();
 
 uint32_t GraphicsMenu_KeyboardDescriptor();
 void GraphicsMenu_SetKeyboardDescriptor(uint32_t desc);
 int GraphicsMenu_TakeKeyboardTransition();
+
+uint32_t GraphicsMenu_PcPortDescriptor();
+void GraphicsMenu_SetPcPortDescriptor(uint32_t desc);
+int GraphicsMenu_TakePcPortTransition();
 
 bool MainMenu_ExitSelected();
 
