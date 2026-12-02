@@ -92,8 +92,6 @@ Subsequent launches reuse the compiled game files. Saves, settings and the compi
 
 **You must provide your own supported copy of the game. No original game files are included.**
 
-> **Important:** The GNU Sources archive and GitHub's automatic Source Code archives are intended for developers and are not playable builds. Download the Windows `.zip` or Linux `.tar.xz` portable package instead.
-
 ## System requirements
 
 | Component | Requirement |
