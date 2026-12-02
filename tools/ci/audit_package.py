@@ -48,7 +48,7 @@ def validate(archive_path, title, llvm_readobj, coff_dir=None, source_dxc=None):
         | CRT | {"compiler/" + dll for dll in CRT}
     )
     required = (
-        {"README.txt", "compiler/config/game.toml", "compiler/xdk/5849/layout.toml",
+        {"README.txt", "recomplauncher.json", "compiler/config/game.toml", "compiler/xdk/5849/layout.toml",
          "LICENSES/Bulletproof-MIT.txt", "LICENSES/THIRD_PARTY_NOTICES.md",
          "LICENSES/PROVENANCE.txt", "LICENSES/SDL3.txt", "LICENSES/SDK-THIRD-PARTY.txt"}
         | set(CONTROLLER_OVERLAYS)
@@ -162,6 +162,10 @@ def validate(archive_path, title, llvm_readobj, coff_dir=None, source_dxc=None):
                             raise ValueError(f"Unexpected non-text payload: {name}")
                         if name == "compiler/config/game.toml" and text != title:
                             raise ValueError("Packaged title metadata differs from the build input")
+                        if name == "recomplauncher.json":
+                            manifest = Path(__file__).resolve().parents[2] / name
+                            if text != manifest.read_bytes():
+                                raise ValueError("Packaged RecompLauncher manifest differs from the repository manifest")
             if not windows:
                 with opened(files["LICENSES/ELF-REQUIREMENTS.tsv"]) as audit:
                     paths = {line.split("\t", 1)[0] for line in audit.read().decode().splitlines()[1:]}

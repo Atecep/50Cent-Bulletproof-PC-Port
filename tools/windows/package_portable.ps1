@@ -30,6 +30,7 @@ function Add-File([string]$Name, [string]$Source) {
 }
 
 Add-File Bulletproof.exe "$buildPath/Bulletproof_portable.exe"
+Add-File recomplauncher.json "$root/recomplauncher.json"
 foreach ($overlay in 'buttons_PlayStation_overlay_4x.png', 'buttons_Xbox360_overlay_4x.png', 'buttons_KeyboardMouse_4x.png', 'LiberationSans-Bold.ttf', 'LiberationSans-OFL.txt') {
     Add-File "resources/controller/$overlay" "$root/resources/controller/$overlay"
 }

@@ -1,0 +1,558 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "Atecep/50Cent-Bulletproof-PC-Port",
+  "name": "50 Cent: Bulletproof PC Port",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Original Xbox game disc image (.iso)",
+      "help": "Select a supported 50 Cent: Bulletproof ISO. Keep the selected file available for future launches.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "xdvdfs": "default.xbe"
+      },
+      "destination": "assets/Bulletproof.iso"
+    }
+  ],
+  "start": {
+    "program": [
+      "Bulletproof",
+      "Bulletproof.exe"
+    ],
+    "args": []
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [
+        {
+          "path": "{install}/userdata/settings.toml"
+        }
+      ]
+    }
+  ],
+  "saves": [
+    "{install}/userdata/hdd",
+    "{install}/userdata/settings.toml"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{install}/userdata/hdd"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/userdata/logs"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "id": "display_mode",
+      "label": "Display Mode",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display_mode": "\"fullscreen\""
+          }
+        },
+        {
+          "label": "Borderless",
+          "set": {
+            "display_mode": "\"borderless\""
+          }
+        },
+        {
+          "label": "Windowed",
+          "set": {
+            "display_mode": "\"windowed\""
+          }
+        }
+      ],
+      "defaults": {
+        "display_mode": "\"borderless\""
+      }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Desktop",
+          "set": {
+            "width": "0",
+            "height": "0"
+          }
+        },
+        {
+          "label": "1280 × 720",
+          "set": {
+            "width": "1280",
+            "height": "720"
+          }
+        },
+        {
+          "label": "1920 × 1080",
+          "set": {
+            "width": "1920",
+            "height": "1080"
+          }
+        },
+        {
+          "label": "2560 × 1440",
+          "set": {
+            "width": "2560",
+            "height": "1440"
+          }
+        },
+        {
+          "label": "3840 × 2160",
+          "set": {
+            "width": "3840",
+            "height": "2160"
+          }
+        }
+      ],
+      "defaults": {
+        "width": "0",
+        "height": "0"
+      }
+    },
+    {
+      "id": "aspect_ratio",
+      "label": "Aspect Ratio",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "aspect_ratio": "\"auto\""
+          }
+        },
+        {
+          "label": "4:3",
+          "set": {
+            "aspect_ratio": "\"4:3\""
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "aspect_ratio": "\"16:9\""
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "aspect_ratio": "\"16:10\""
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "aspect_ratio": "\"21:9\""
+          }
+        },
+        {
+          "label": "32:9",
+          "set": {
+            "aspect_ratio": "\"32:9\""
+          }
+        }
+      ],
+      "defaults": {
+        "aspect_ratio": "\"auto\""
+      }
+    },
+    {
+      "id": "fps_cap",
+      "label": "Frame Rate Limit",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "30 FPS",
+          "set": {
+            "fps_cap": "30"
+          }
+        },
+        {
+          "label": "60 FPS",
+          "set": {
+            "fps_cap": "60"
+          }
+        },
+        {
+          "label": "90 FPS",
+          "set": {
+            "fps_cap": "90"
+          }
+        },
+        {
+          "label": "120 FPS",
+          "set": {
+            "fps_cap": "120"
+          }
+        }
+      ],
+      "defaults": {
+        "fps_cap": "60"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vsync": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "vsync": "true"
+      }
+    },
+    {
+      "id": "render_percent",
+      "label": "Render Scale (%)",
+      "group": "Graphics",
+      "slider": {
+        "key": "render_percent",
+        "min": 50,
+        "max": 200,
+        "step": 10,
+        "format": "%.0f"
+      },
+      "defaults": {
+        "render_percent": "100"
+      }
+    },
+    {
+      "id": "anisotropic_filtering",
+      "label": "Texture Filtering",
+      "group": "Graphics",
+      "choices": [
+        {
+          "label": "Default",
+          "set": {
+            "anisotropic_filtering": "0"
+          }
+        },
+        {
+          "label": "2x Anisotropic",
+          "set": {
+            "anisotropic_filtering": "2"
+          }
+        },
+        {
+          "label": "4x Anisotropic",
+          "set": {
+            "anisotropic_filtering": "4"
+          }
+        },
+        {
+          "label": "8x Anisotropic",
+          "set": {
+            "anisotropic_filtering": "8"
+          }
+        },
+        {
+          "label": "16x Anisotropic",
+          "set": {
+            "anisotropic_filtering": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "anisotropic_filtering": "0"
+      }
+    },
+    {
+      "id": "anti_aliasing",
+      "label": "Anti-Aliasing",
+      "group": "Graphics",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "anti_aliasing": "\"off\""
+          }
+        },
+        {
+          "label": "SMAA 1x High",
+          "set": {
+            "anti_aliasing": "\"smaa\""
+          }
+        }
+      ],
+      "defaults": {
+        "anti_aliasing": "\"off\""
+      }
+    },
+    {
+      "id": "sharpening_percent",
+      "label": "Sharpening (%)",
+      "group": "Graphics",
+      "slider": {
+        "key": "sharpening_percent",
+        "min": 0,
+        "max": 100,
+        "step": 10,
+        "format": "%.0f"
+      },
+      "defaults": {
+        "sharpening_percent": "0"
+      }
+    },
+    {
+      "id": "skip_intro_movies",
+      "label": "Skip Intro Movies",
+      "group": "Cinematics",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "skip_intro_movies": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "skip_intro_movies": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "skip_intro_movies": "false"
+      }
+    },
+    {
+      "id": "fmv_aspect_ratio",
+      "label": "FMV Aspect Ratio",
+      "group": "Cinematics",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "fmv_aspect_ratio": "\"original\""
+          }
+        },
+        {
+          "label": "Fill",
+          "set": {
+            "fmv_aspect_ratio": "\"fill\""
+          }
+        }
+      ],
+      "defaults": {
+        "fmv_aspect_ratio": "\"original\""
+      }
+    },
+    {
+      "id": "cinematic_black_borders",
+      "label": "Cinematic Black Borders",
+      "group": "Cinematics",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "cinematic_black_borders": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "cinematic_black_borders": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "cinematic_black_borders": "true"
+      }
+    },
+    {
+      "id": "fov_percent",
+      "label": "Field of View (%)",
+      "group": "Gameplay",
+      "slider": {
+        "key": "fov_percent",
+        "min": 80,
+        "max": 120,
+        "step": 5,
+        "format": "%.0f"
+      },
+      "defaults": {
+        "fov_percent": "100"
+      }
+    },
+    {
+      "id": "hide_hud",
+      "label": "Hide HUD",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hide_hud": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hide_hud": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "hide_hud": "false"
+      }
+    },
+    {
+      "id": "corpse_duration",
+      "label": "Corpse Duration",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "Default",
+          "set": {
+            "corpse_duration": "\"default\""
+          }
+        },
+        {
+          "label": "Extended",
+          "set": {
+            "corpse_duration": "\"extended\""
+          }
+        }
+      ],
+      "defaults": {
+        "corpse_duration": "\"default\""
+      }
+    },
+    {
+      "id": "invert_camera_y",
+      "label": "Invert Controller Camera Y",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "invert_camera_y": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "invert_camera_y": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "invert_camera_y": "false"
+      }
+    },
+    {
+      "id": "button_icons",
+      "label": "Button Icons",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Xbox",
+          "set": {
+            "button_icons": "\"xbox\""
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "button_icons": "\"playstation\""
+          }
+        }
+      ],
+      "defaults": {
+        "button_icons": "\"xbox\""
+      }
+    },
+    {
+      "id": "l3_crouch",
+      "label": "L3 Crouch",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "l3_crouch": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "l3_crouch": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "l3_crouch": "true"
+      }
+    },
+    {
+      "id": "mouse_sensitivity",
+      "label": "Mouse Sensitivity (%)",
+      "group": "Controls",
+      "slider": {
+        "key": "mouse_sensitivity",
+        "min": 10,
+        "max": 400,
+        "step": 5,
+        "format": "%.0f"
+      },
+      "defaults": {
+        "mouse_sensitivity": "100"
+      }
+    },
+    {
+      "id": "invert_mouse_y",
+      "label": "Invert Mouse Y",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "invert_mouse_y": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "invert_mouse_y": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "invert_mouse_y": "false"
+      }
+    }
+  ]
+}

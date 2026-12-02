@@ -253,6 +253,7 @@ def main():
             shutil.copyfile(source / name, notices / f"{'zycore' if '/' in name else dep}.txt")
         add_provenance(notices, stage, provenance, args.shader_notices)
         shutil.copyfile(ROOT / "tools/linux/PORTABLE_README.txt", stage / "README.txt")
+        copy(ROOT / "recomplauncher.json", stage / "recomplauncher.json")
 
         temporary_archive = temp / "package.tar.xz"
         write_archive(stage, temporary_archive, epoch)

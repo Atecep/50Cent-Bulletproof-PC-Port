@@ -1,3 +1,4 @@
 * text=auto
 *.bat text eol=crlf
+recomplauncher.json text eol=lf
 resources/controller/LiberationSans-OFL.txt text eol=lf
