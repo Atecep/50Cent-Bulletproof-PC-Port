@@ -1054,6 +1054,10 @@ int OptionsMenu_HighlightOffset() {
     return 0;
 }
 
+int OptionsMenu_SelectedRow() {
+    return s_options_nav_index;
+}
+
 bool PcPortMenu_NativeText(int role, bool is_value, std::string& text) {
     (void)is_value;
     if (GetCurrentMenuState() != GameMenuState::PcPortSettingsMenu) return false;

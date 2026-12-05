@@ -10,10 +10,13 @@
 #endif
 #include <unordered_map>
 #include <string>
+#include <string_view>
 #include <cstring>
 #include <bit>
 using kernel::R32;
 X86_EXTERN_FUNC(__imp__sub_00053680);
+X86_EXTERN_FUNC(__imp__sub_00049F00);
+X86_EXTERN_FUNC(__imp__sub_0004A220);
 X86_EXTERN_FUNC(__imp__sub_000FB700);
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 X86_EXTERN_FUNC(__imp__sub_00051B40);
@@ -139,6 +142,63 @@ float MenuRowSpacing(X86Context& ctx, uint32_t controller, int index) {
            std::bit_cast<float>(R32(previousNode + 8));
 }
 
+void SyncMenuLayout(X86Context& ctx, uint32_t descriptor) {
+    const auto controller = native_menu::Controller(Read);
+    if (controller == previous_controller) return;
+    roles.clear();
+    last_label = -1;
+    previous_controller = controller;
+    compact_highlight = false;
+    const int row = descriptor == native_menu::MainMenuDescriptor ? native_menu::ExitGameRow - 1
+                  : native_menu::IsOptions(descriptor) ? native_menu::OptionsKeyboardRow : 1;
+    menu_row_spacing = MenuRowSpacing(ctx, controller, row);
+}
+
+void DiscoverPagerTemplateRole(X86Context& ctx, uint8_t* base, uint32_t node) {
+    const auto style = R32(node + 0xDC);
+    if (const auto it = roles.find(node); it != roles.end() && it->second.style == style) return;
+
+    // Identify the template text before the first draw submits its glyphs.
+    const auto saved = ctx;
+    const auto localized = R32(node + 0xB4);
+    const auto manager = R32(0x0032304C);
+    auto address = R32(node + 0xB0);
+    if (localized) {
+        ctx.ecx = manager;
+        address = kernel::CallGuest(ctx, 0x000F8870, {localized});
+        ctx = saved;
+    }
+
+    const std::string_view text = address ? reinterpret_cast<const char*>(base + address) : "";
+    constexpr std::string_view labels[] = {"Ring Mode", "Wallpaper", "Default"};
+    int role = -1;
+    bool value = false;
+    if (text == "Customize Pager") role = 10;
+    else if (text == "Select" || text == "Change" || text == "Toggle On/Off" || text == "Toggle") role = 11;
+    else if (text == "Back") role = 12;
+    else if (!text.empty()) {
+        // Both the Wallpaper value and the reset action can read "Default".
+        for (int i = 0; i < 3; ++i) {
+            if (text != labels[i] || (i == 2 && last_label == 1)) continue;
+            role = i;
+            last_label = i;
+            break;
+        }
+        if (role < 0 && last_label >= 0 && last_label < 2) {
+            role = last_label;
+            value = true;
+            last_label = -1;
+        }
+    }
+    if (role >= 0) roles.insert_or_assign(node, Role{role, value, style});
+
+    if (localized) {
+        ctx.ecx = manager;
+        kernel::CallGuest(ctx, 0x000F8230, {localized});
+        ctx = saved;
+    }
+}
+
 void Select(X86Context& ctx, const GraphicsMenuRows& rows) {
     int index = GraphicsMenu_TakeNativeSelection();
     if (compact_highlight != (rows.count != 0)) {
@@ -185,7 +245,7 @@ void PlayPendingSounds(X86Context& ctx) {
 
 void PushHostPagerSubmenu(X86Context& ctx, uint8_t* base, uint32_t descriptorOut, uint32_t controllerOut,
                           void (*setDescriptor)(uint32_t)) {
-    constexpr uint32_t manager = 0x0032A170;
+    constexpr uint32_t manager = native_menu::PagerManager;
     constexpr uint32_t pagerDescriptor = 0x00332BC8;
     const auto parent = native_menu::Controller(Read);
     const auto active = native_menu::Descriptor(Read);
@@ -219,35 +279,79 @@ void PushHostPagerSubmenu(X86Context& ctx, uint8_t* base, uint32_t descriptorOut
     ctx.ecx = manager;
     kernel::CallGuest(ctx, 0x00049F20, {controllerOut});
     ctx = saved;
+    // The highlight can draw before the first TextNode. Position it while
+    // entering the host scene, using its layout instead of the Options row.
+    GraphicsMenu_TakeNativeSelection();
+    SyncMenuLayout(ctx, descriptorOut);
+    Select(ctx, GraphicsMenu_CompactRows());
 }
 
-void SubmenuTransition(X86Context& ctx, uint8_t* base) {
-    constexpr uint32_t manager = 0x0032A170;
+bool SubmenuTransition(X86Context& ctx, uint8_t* base) {
+    constexpr uint32_t manager = native_menu::PagerManager;
     const auto active = native_menu::Descriptor(Read);
     auto handle = [&](int transition, uint32_t currentDesc, void (*setDesc)(uint32_t),
                       uint32_t& descStorage, uint32_t& ctrlStorage) {
-        if (!transition) return;
         if (transition < 0 && active && active == currentDesc) {
             const auto saved = ctx;
             ctx.ecx = manager;
             kernel::CallGuest(ctx, 0x00049FC0, {});
             ctx = saved;
-            return;
+            return true;
         }
-        if (transition != 1) return;
+        if (transition != 1 || !native_menu::IsOptions(active)) return false;
         if (!descStorage) descStorage = mem::AllocSystem(0xAC, 16);
         if (!ctrlStorage) ctrlStorage = mem::AllocSystem(0x18, 16);
         if (descStorage && ctrlStorage) {
             PushHostPagerSubmenu(ctx, base, descStorage, ctrlStorage, setDesc);
         }
+        return true;
     };
     static uint32_t kbmDesc = 0, kbmCtrl = 0;
     static uint32_t pcDesc = 0, pcCtrl = 0;
-    handle(GraphicsMenu_TakeKeyboardTransition(), GraphicsMenu_KeyboardDescriptor(), GraphicsMenu_SetKeyboardDescriptor, kbmDesc, kbmCtrl);
-    handle(GraphicsMenu_TakePcPortTransition(), GraphicsMenu_PcPortDescriptor(), GraphicsMenu_SetPcPortDescriptor, pcDesc, pcCtrl);
+    const int keyboard = GraphicsMenu_TakeKeyboardTransition();
+    const int pcPort = GraphicsMenu_TakePcPortTransition();
+    return handle(keyboard, GraphicsMenu_KeyboardDescriptor(), GraphicsMenu_SetKeyboardDescriptor, kbmDesc, kbmCtrl) ||
+           handle(pcPort, GraphicsMenu_PcPortDescriptor(), GraphicsMenu_SetPcPortDescriptor, pcDesc, pcCtrl);
 }
 
 }
+
+X86_FUNC(sub_00049F00) {
+    if (ctx.ecx == native_menu::PagerManager) {
+        // Both title and pause PDA enter here before the native menu reads
+        // cached button edges. The transition owns that update's input.
+        const auto descriptor = native_menu::Descriptor(Read);
+        if (SubmenuTransition(ctx, base) ||
+            (descriptor && (descriptor == GraphicsMenu_PcPortDescriptor() ||
+                            descriptor == GraphicsMenu_KeyboardDescriptor()))) {
+            ctx.esp += 4;
+            return;
+        }
+        if (native_menu::IsOptions(descriptor)) {
+            // Confirm the current logical row even if navigation and confirm
+            // arrive before the next text draw positions the highlight.
+            SyncMenuLayout(ctx, descriptor);
+            Select(ctx, {});
+        }
+    }
+    __imp__sub_00049F00(ctx, base);
+}
+
+X86_FUNC(sub_0004A220) {
+    // The host rows share Options widgets for their highlight. A native
+    // confirmation edge must never open the scene attached to those widgets.
+    if (R32(ctx.ecx + 0xC) == native_menu::PagerManager &&
+        native_menu::IsOptions(native_menu::Descriptor(Read))) {
+        const auto event = R32(ctx.esp + 4);
+        const auto actions = R32(event);
+        const auto nativeActions = native_menu::OptionsNativeWidgetActions(OptionsMenu_SelectedRow(), actions);
+        if (nativeActions != actions) {
+            kernel::W32(event, nativeActions);
+        }
+    }
+    __imp__sub_0004A220(ctx, base);
+}
+
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 X86_FUNC(sub_00051B40) {
     // Localized caption setters in the master PDA (1E850) and other PDA scenes (56290).
@@ -318,29 +422,23 @@ X86_FUNC(sub_00053680) {
 #if defined(__linux__) || defined(XBE_VK_TARGET)
     SyncPagerPrompt(ctx, base);
 #endif
-    SubmenuTransition(ctx, base);
     PlayPendingSounds(ctx);
     const auto node=ctx.ecx;
     const auto descriptor = native_menu::Descriptor(Read);
     const bool active=Active();
     const auto compact = GraphicsMenu_CompactRows();
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+    const auto* pdaCaption = FindPdaCaption(node);
+#endif
     if(active) {
-        const auto controller=native_menu::Controller(Read);
-        if (controller != previous_controller) {
-            roles.clear();
-            last_label = -1;
-            previous_controller = controller;
-            menu_row_spacing = 0;
-            compact_highlight = false;
-            if (descriptor == native_menu::MainMenuDescriptor) {
-                menu_row_spacing = MenuRowSpacing(ctx, controller, native_menu::ExitGameRow - 1);
-            } else if (native_menu::IsOptions(descriptor)) {
-                menu_row_spacing = MenuRowSpacing(ctx, controller, native_menu::OptionsKeyboardRow);
-            } else {
-                menu_row_spacing = MenuRowSpacing(ctx, controller, 1);
-            }
-        }
+        SyncMenuLayout(ctx, descriptor);
         Select(ctx, compact);
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+        if (pdaCaption) DiscoverHostCaption(descriptor, node, *pdaCaption);
+#endif
+        if (descriptor == GraphicsMenu_PcPortDescriptor() || descriptor == GraphicsMenu_KeyboardDescriptor()) {
+            DiscoverPagerTemplateRole(ctx, base, node);
+        }
     } else previous_controller=0;
     if (const auto it = roles.find(node); active && it != roles.end() && it->second.style == R32(node + 0xDC) &&
         DrawCompactRows(ctx, base, node, it->second, compact, descriptor)) {
@@ -351,10 +449,6 @@ X86_FUNC(sub_00053680) {
     }
     const auto old_node=text_node;text_node=active?node:0;
     const uint32_t raw=R32(node+0xB0),localized=R32(node+0xB4),width=R32(node+0xC0);
-#if defined(__linux__) || defined(XBE_VK_TARGET)
-    const auto* pdaCaption = FindPdaCaption(node);
-    if (active && descriptor && pdaCaption) DiscoverHostCaption(descriptor, node, *pdaCaption);
-#endif
     bool replaced=false;
     std::string value;
     bool has_replacement = false;
@@ -504,30 +598,6 @@ X86_FUNC(sub_000FB700) {
                 if(role<0 && last_label>=0 && last_label<=3 &&
                    (std::strcmp(value,"On")==0 || std::strcmp(value,"Off")==0 ||
                     std::strcmp(value,"Toggle")==0 || std::strcmp(value,"Hold")==0)) {
-                    role=last_label;is_value=true;last_label=-1;
-                }
-                if(role>=0)roles[text_node]={role,is_value,R32(text_node+0xDC)};
-            } else if (desc && (desc == GraphicsMenu_KeyboardDescriptor() || desc == GraphicsMenu_PcPortDescriptor())) {
-                // Host-driven submenus reuse the original Customize Pager PDA scene text nodes.
-                const char* labels[]={"Ring Mode","Wallpaper","Default"};
-                int role=-1;bool is_value=false;
-                // The wallpaper value and the reset action can both read "Default".
-                if (last_label == 1 && std::strcmp(value, "Default") == 0) {
-                    role = 1;
-                    is_value = true;
-                    last_label = -1;
-                } else {
-                    for (int i = 0; i < 3; ++i) {
-                        if (std::strcmp(value, labels[i]) != 0) continue;
-                        role = i;
-                        last_label = i;
-                        break;
-                    }
-                }
-                if(std::strcmp(value,"Customize Pager")==0)role=10; // Submenu title
-                if(std::strcmp(value,"Toggle On/Off")==0 || std::strcmp(value,"Select")==0 || std::strcmp(value,"Change")==0 || std::strcmp(value,"Toggle")==0)role=11; // (A) hint
-                if(std::strcmp(value,"Back")==0)role=12; // (B) hint
-                if(role<0 && last_label>=0 && last_label<2) {
                     role=last_label;is_value=true;last_label=-1;
                 }
                 if(role>=0)roles[text_node]={role,is_value,R32(text_node+0xDC)};

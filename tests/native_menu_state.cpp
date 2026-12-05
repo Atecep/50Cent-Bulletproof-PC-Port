@@ -33,6 +33,15 @@ int main(){
           "Original Options entry keeps its original activation widget");
    }
   }
+  constexpr uint32_t confirmAndBack = 0x30;
+  Check(native_menu::OptionsWidgetRow(native_menu::OptionsPcPortRow) ==
+        native_menu::OptionsWidgetRow(native_menu::OptionsPcPortRow + 1),
+        "PC settings and relocated Pager share the native highlight widget");
+  Check(native_menu::OptionsNativeWidgetActions(native_menu::OptionsPcPortRow, confirmAndBack) == 0x20 &&
+        native_menu::OptionsNativeWidgetActions(native_menu::OptionsKeyboardRow, confirmAndBack) == 0x20,
+        "host rows own confirmation, even when the guest has a cached confirm edge");
+  Check(native_menu::OptionsNativeWidgetActions(native_menu::OptionsPcPortRow + 1, confirmAndBack) == confirmAndBack,
+        "relocated Pager retains its native actions");
   Check(native_menu::OptionsLabel(pause, count) == nullptr, "Options bounds");
  }
 

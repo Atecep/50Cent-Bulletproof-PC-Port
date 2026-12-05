@@ -44,6 +44,7 @@ bool PcPortMenu_NativeText(int role, bool is_value, std::string& text);
 
 // Native Options menu highlight row offset (accounts for Keyboard & Mouse and PC Port Settings)
 int OptionsMenu_HighlightOffset();
+int OptionsMenu_SelectedRow();
 
 uint32_t GraphicsMenu_KeyboardDescriptor();
 void GraphicsMenu_SetKeyboardDescriptor(uint32_t desc);

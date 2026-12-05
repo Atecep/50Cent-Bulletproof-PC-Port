@@ -190,6 +190,7 @@ bool SetPresentation(DisplayMode kind, Mode output, bool automatic) {
     const auto display = WindowDisplay();
     const auto* desktop = SDL_GetDesktopDisplayMode(display);
     if (!desktop) return false;
+    const bool wayland = std::strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0;
 
     if (kind != DisplayMode::Windowed) {
         // Borderless is the compositor's desktop fullscreen. Auto fullscreen
@@ -197,35 +198,39 @@ bool SetPresentation(DisplayMode kind, Mode output, bool automatic) {
         const SDL_DisplayMode* selected = nullptr;
         SDL_DisplayMode** modes = nullptr;
         if (kind == DisplayMode::Fullscreen && !automatic) {
-            if (std::strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
-                // Wayland fullscreen cannot switch the physical output. SDL's
-                // emulated modes change the drawable via a viewport instead.
-                const auto pixels = ModePixels(*desktop);
-                if (pixels.width != output.width || pixels.height != output.height)
-                    return SDL_SetError("Wayland cannot switch the monitor mode. Use Borderless for this resolution.");
-            } else {
-                int count = 0;
-                modes = SDL_GetFullscreenDisplayModes(display, &count);
-                const auto* current = SDL_GetCurrentDisplayMode(display);
-                const float refresh = current ? current->refresh_rate : desktop->refresh_rate;
-                for (int i = 0; i < count; ++i) {
-                    const auto& candidate = *modes[i];
-                    const auto pixels = ModePixels(candidate);
-                    if (pixels.width != output.width || pixels.height != output.height) continue;
-                    if (!selected || std::abs(candidate.refresh_rate - refresh) <
-                                     std::abs(selected->refresh_rate - refresh))
-                        selected = &candidate;
-                }
-                if (!selected) {
-                    SDL_free(modes);
-                    return SDL_SetError("No enumerated fullscreen mode matches %ux%u on this display.",
-                                        output.width, output.height);
-                }
+            // On Wayland this list includes SDL's emulated drawable sizes
+            // when the compositor supports viewports.
+            int count = 0;
+            modes = SDL_GetFullscreenDisplayModes(display, &count);
+            const auto* current = SDL_GetCurrentDisplayMode(display);
+            const float refresh = current ? current->refresh_rate : desktop->refresh_rate;
+            for (int i = 0; i < count; ++i) {
+                const auto& candidate = *modes[i];
+                const auto pixels = ModePixels(candidate);
+                if (pixels.width != output.width || pixels.height != output.height) continue;
+                if (!selected || std::abs(candidate.refresh_rate - refresh) <
+                                 std::abs(selected->refresh_rate - refresh))
+                    selected = &candidate;
+            }
+            if (!selected) {
+                SDL_free(modes);
+                return SDL_SetError("No enumerated fullscreen mode matches %ux%u on this display.",
+                                    output.width, output.height);
             }
         }
         const bool registered = SDL_SetWindowFullscreenMode(g_window, selected);
         SDL_free(modes);
-        return registered && SDL_SetWindowFullscreen(g_window, true) && SDL_SyncWindow(g_window);
+        if (!registered || !SDL_SetWindowFullscreen(g_window, true) || !SDL_SyncWindow(g_window))
+            return false;
+        if (wayland && kind == DisplayMode::Fullscreen && !automatic &&
+            !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_HIDDEN)) {
+            int width = 0, height = 0;
+            if (!SDL_GetWindowSizeInPixels(g_window, &width, &height)) return false;
+            if (width != int(output.width) || height != int(output.height))
+                return SDL_SetError("Wayland fullscreen drawable is %dx%d, expected %ux%u.",
+                                    width, height, output.width, output.height);
+        }
+        return true;
     }
 
     if (!SDL_SetWindowFullscreen(g_window, false) || !SDL_SyncWindow(g_window) ||
@@ -244,7 +249,7 @@ bool SetPresentation(DisplayMode kind, Mode output, bool automatic) {
     }
     if (!SDL_SetWindowSize(g_window, int(std::lround(width)), int(std::lround(height)))) return false;
     // Wayland does not let clients position top-level windows.
-    if (std::strcmp(SDL_GetCurrentVideoDriver(), "wayland") != 0)
+    if (!wayland)
         SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
     return SDL_SyncWindow(g_window);
 }
@@ -259,23 +264,27 @@ void ApplyNow([[maybe_unused]] bool startup = false) {
     if (!applied)
         LOGE("display: could not apply mode %u at %ux%u: %s", unsigned(s.display_mode),
              output.width, output.height, SDL_GetError());
-#ifdef _WIN32
     // A failed exclusive-mode selection at startup leaves the initial window
     // at its requested size. Fit it to the desktop without changing the saved
     // preference or masking the failure from the settings UI.
-    if (!applied && startup && s.display_mode == DisplayMode::Fullscreen) {
+    const bool wayland = std::strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0;
+#ifdef _WIN32
+    constexpr bool fitUnavailableFullscreen = true;
+#else
+    const bool fitUnavailableFullscreen = wayland;
+#endif
+    if (fitUnavailableFullscreen && !applied && startup && s.display_mode == DisplayMode::Fullscreen) {
         if (SetPresentation(DisplayMode::Windowed, output, false))
             LOGR("display: unavailable startup fullscreen mode, using a fitted window");
         else
             LOGE("display: could not fit the startup window: %s", SDL_GetError());
     }
-#endif
     if (hidden) SDL_HideWindow(g_window);
     CacheClientSize();
     g_display_result.store(applied ? DisplayApplyResult::Applied : DisplayApplyResult::Failed);
     int w = 0, h = 0;
     SDL_GetWindowSize(g_window, &w, &h);
-    const auto* mode = SDL_GetCurrentDisplayMode(WindowDisplay());
+    const auto* mode = wayland ? SDL_GetDesktopDisplayMode(WindowDisplay()) : SDL_GetCurrentDisplayMode(WindowDisplay());
     LOGR("display: mode %u, selected %ux%u, logical %dx%d, drawable %ux%u, monitor mode %ux%u at %.2f Hz, applied %d",
          unsigned(s.display_mode), output.width, output.height, w, h, g_client_w.load(), g_client_h.load(),
          mode ? ModePixels(*mode).width : 0, mode ? ModePixels(*mode).height : 0,
@@ -560,6 +569,10 @@ int main(int argc, char** argv) {
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 
+#if defined(__linux__)
+    // Let SDL scale emulated fullscreen modes proportionally on Wayland.
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_WAYLAND_MODE_SCALING, "aspect", SDL_HINT_DEFAULT);
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         LOGE("sdl: video failed to start: %s", SDL_GetError());
         return 1;

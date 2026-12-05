@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 namespace native_menu {
+inline constexpr uint32_t PagerManager = 0x0032A170;
 // 49F00/49F20/49FC0: MenuManager stores depth at+C and stack at+14.
 // 32A170 itself is the manager; its first member is a different SceneManager.
 template<class Read> uint32_t Controller(Read read) {
@@ -72,6 +73,15 @@ inline constexpr int OptionsOriginalCount(bool pause) { return pause ? 6 : 5; }
 
 inline constexpr int OptionsKeyboardRow = 1;
 inline constexpr int OptionsPcPortRow = 4;
+
+inline constexpr bool OptionsHostRow(int row) {
+    return row == OptionsKeyboardRow || row == OptionsPcPortRow;
+}
+
+inline constexpr uint32_t OptionsNativeWidgetActions(int row, uint32_t actions) {
+    // The guest open-widget handler interprets bit 0x10 as confirmation.
+    return OptionsHostRow(row) ? actions & ~0x10u : actions;
+}
 
 // Keyboard & Mouse and PC Port Settings share native highlight widgets.
 // Original entries still activate their own widgets at the shifted screen positions.
