@@ -113,7 +113,10 @@ Pad Poll(int port) {
             [](uint8_t value) { return value > 24; }) ||
             std::abs(int(p.lx)) > 7500 || std::abs(int(p.ly)) > 7500 ||
             std::abs(int(p.rx)) > 7500 || std::abs(int(p.ry)) > 7500;
-        if (active) PreferController();
+        const auto rx = int64_t(p.rx);
+        const auto ry = int64_t(p.ry);
+        constexpr double deadzone = 0.30 * 32767;
+        UpdateControllerActivity(active, rx * rx + ry * ry > deadzone * deadzone);
         const Pad desktop = DesktopPad();
         if (!p.connected || desktop.buttons || desktop.lx || desktop.ly ||
             std::any_of(std::begin(desktop.analog), std::end(desktop.analog),

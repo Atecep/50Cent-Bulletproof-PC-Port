@@ -25,9 +25,8 @@ VkInstance VulkanInstance();
 void SetVulkanSurface(VkInstance instance, VkSurfaceKHR surface);
 VkSurfaceKHR VulkanSurface();
 
-// Everything ImGui_ImplVulkan_Init needs, valid once Backend::Init has returned true.
-// GetVulkanHandles() before Init returns the zeroed struct (device == VK_NULL_HANDLE) and is
-// safe to call from any thread: the struct is filled in once, in Init, and never changes after.
+// Snapshot for overlay initialization. The device is published after Init, and the
+// render pass and image count after the first usable swapchain.
 struct VulkanHandles {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
@@ -47,7 +46,7 @@ struct VulkanHandles {
     VkSampleCountFlagBits msaaSamples = VK_SAMPLE_COUNT_1_BIT;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
 };
-const VulkanHandles& GetVulkanHandles();
+VulkanHandles GetVulkanHandles();
 
 }  // namespace gpu
 

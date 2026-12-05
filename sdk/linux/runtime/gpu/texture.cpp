@@ -1,10 +1,11 @@
 #include "gpu/texture.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstring>
+#include <map>
 #include <mutex>
-#include <unordered_map>
 
 #include "core/log.h"
 #include "kernel/kernel.h"
@@ -61,9 +62,9 @@ const Entry kFormats[] = {
     {0x2F, {"LIN_F24S8", 32, false, false, true, Host::R32F}},
     {0x30, {"LIN_D16", 16, false, false, true, Host::R32F}},
     {0x31, {"LIN_F16", 16, false, false, true, Host::R32F}},
-    {0x32, {"L16", 16, true, false, false, Host::BGRA8}},
+    {0x32, {"L16", 16, true, false, false, Host::R16Unorm}},
     {0x33, {"V16U16", 32, true, false, false, Host::BGRA8}},
-    {0x35, {"LIN_L16", 16, false, false, false, Host::BGRA8}},
+    {0x35, {"LIN_L16", 16, false, false, false, Host::R16Unorm}},
     {0x36, {"LIN_V16U16", 32, false, false, false, Host::BGRA8}},
     {0x37, {"LIN_L6V5U5", 16, false, false, false, Host::BGRA8}},
     {0x38, {"R5G5B5A1", 16, true, false, false, Host::BGRA8}},
@@ -218,10 +219,6 @@ void Texel(uint32_t fmt, const uint8_t* p, uint8_t* o) {
             o[0] = Expand6(s16 >> 10);
             o[3] = 255;
             break;
-        case 0x32: case 0x35:
-            o[0] = o[1] = o[2] = p[1];
-            o[3] = 255;
-            break;
         case 0x33: case 0x36:
             o[2] = p[1];
             o[1] = p[3];
@@ -235,28 +232,27 @@ void Texel(uint32_t fmt, const uint8_t* p, uint8_t* o) {
     }
 }
 
-float DepthTexel(uint32_t fmt, const uint8_t* p) {
-    uint32_t v;
-    uint16_t s;
-    std::memcpy(&v, p, 4);
-    std::memcpy(&s, p, 2);
+float DepthTexel(uint32_t fmt, const uint8_t* p, uint32_t bytes) {
+    uint32_t v = 0;
+    std::memcpy(&v, p, bytes);
     switch (fmt) {
         case 0x2A: case 0x2E: return float(v >> 8) / 16777215.0f;
-        case 0x2C: case 0x30: return float(s) / 65535.0f;
+        case 0x2C: case 0x30: return float(v) / 65535.0f;
         case 0x2B: case 0x2F: {  // unsigned, 8 bit exponent, 16 bit mantissa: a float32 missing its low bits
             uint32_t exponent = v >> 24, mantissa = (v >> 8) & 0xFFFF;
             return std::bit_cast<float>(exponent << 23 | mantissa << 7);
         }
         default: {  // unsigned, 4 bit exponent biased 7, 12 bit mantissa, over its max 511.9375
-            uint32_t exponent = (s >> 12) + 120u, mantissa = s & 0xFFFu;
+            uint32_t exponent = (v >> 12) + 120u, mantissa = v & 0xFFFu;
             return std::bit_cast<float>(exponent << 23 | mantissa << 11) / 511.9375f;
         }
     }
 }
 
 std::mutex g_dirty_lock;
-std::unordered_map<uint32_t, uint64_t> g_dirty;
-uint64_t g_epoch = 1;
+struct DirtyRange { uint64_t end, epoch; };
+std::map<uint64_t, DirtyRange> g_dirty;  // disjoint intervals of the last announced write
+std::atomic<uint64_t> g_epoch{0};
 
 }  // namespace
 
@@ -274,7 +270,7 @@ bool Describe(uint32_t header, TextureDesc& d) {
     if (type != 0x40000 && type != 0x50000) return false;
     // D3DPixelContainer: Common, Data, Lock, Format, Size
     uint32_t fmt = R32(header + 12), size = R32(header + 16);
-    d.data = mem::VirtualFromPhysical(R32(header + 4));
+    d.data = TextureAddress(R32(header + 4));
     // Format: cube bit 2, dimensions bits 4 to 7, format 8 to 15, levels 16 to 19, log2 sizes from bit 20
     d.format = (fmt >> 8) & 0xFF;
     d.cube = fmt & 4;
@@ -340,16 +336,25 @@ void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint
         uint32_t bpp = f.bits / 8;
         uint32_t mx, my, mz;
         SwizzleMasks(w, h, z, mx, my, mz);
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x < w; x++) {
-                uint32_t off = d.linear ? y * d.pitch + x * bpp : (Deposit(x, mx) | Deposit(y, my)) * bpp;
-                o[y * w + x] = DepthTexel(d.format, src + off);
-            }
+        for (uint32_t k = 0; k < z; k++)
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = 0; x < w; x++) {
+                    uint32_t off = d.linear ? y * d.pitch + x * bpp :
+                        (Deposit(x, mx) | Deposit(y, my) | Deposit(k, mz)) * bpp;
+                    o[(size_t(k) * h + y) * w + x] = DepthTexel(d.format, src + off, bpp);
+                }
         return;
     }
-    row_pitch = w * 4;
+    const bool y16 = f.host == Host::R16Unorm;
+    const uint32_t decoded_bpp = y16 ? 2 : 4;
+    row_pitch = w * decoded_bpp;
     out.resize(size_t(row_pitch) * h * z);
     uint32_t bpp = f.bits / 8;
+    if (y16 && d.linear) {
+        for (uint32_t y = 0; y < h; ++y)
+            std::memcpy(out.data() + size_t(y) * row_pitch, src + size_t(y) * d.pitch, row_pitch);
+        return;
+    }
     if (d.format == 0x24 || d.format == 0x25) {
         // packed 4:2:2, two pixels share chroma
         bool yuy2 = d.format == 0x24;
@@ -392,8 +397,10 @@ void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint
         for (uint32_t y = 0; y < h; y++)
             for (uint32_t x = 0; x < w; x++) {
                 const uint8_t* p = src + size_t(xo[x] | yo[y] | zo[k]) * bpp;
-                uint8_t* o = &out[((size_t(k) * h + y) * w + x) * 4];
-                if (d.format == 0x0B && palette) {
+                uint8_t* o = &out[((size_t(k) * h + y) * w + x) * decoded_bpp];
+                if (y16) {
+                    std::memcpy(o, p, decoded_bpp);
+                } else if (d.format == 0x0B && palette) {
                     uint32_t c = palette[p[0]];
                     std::memcpy(o, &c, 4);
                 } else {
@@ -435,17 +442,48 @@ void SurfaceSize(const Surface& s, uint32_t& w, uint32_t& h) {
 }
 
 void MarkDirty(uint32_t res) {
-    if (!res) return;
-    uint32_t data = mem::VirtualFromPhysical(kernel::R32(res + 4));
-    std::lock_guard<std::mutex> lock(g_dirty_lock);
-    g_dirty[data] = ++g_epoch;
+    TextureDesc d;
+    if (Describe(res, d)) MarkDirtyRange(d.data, TotalSize(d));
 }
 
-uint64_t DirtyEpoch(uint32_t data) {
+uint32_t TextureAddress(uint32_t data) { return mem::VirtualFromPhysical(mem::PhysicalFromVirtual(data)); }
+
+void MarkDirtyRange(uint32_t data, uint32_t size) {
+    if (!size) return;
+    const uint64_t start = TextureAddress(data), end = start + size;
     std::lock_guard<std::mutex> lock(g_dirty_lock);
-    auto it = g_dirty.find(data);
-    return it == g_dirty.end() ? 0 : it->second;
+    auto it = g_dirty.lower_bound(start);
+    if (it != g_dirty.begin()) {
+        auto prev = std::prev(it);
+        if (prev->second.end > start) {
+            if (prev->second.end > end) g_dirty.emplace(end, prev->second);
+            prev->second.end = start;
+        }
+    }
+    while (it != g_dirty.end() && it->first < end) {
+        if (it->second.end > end) g_dirty.emplace(end, it->second);
+        it = g_dirty.erase(it);
+    }
+    const uint64_t epoch = g_epoch.load(std::memory_order_relaxed) + 1;
+    g_dirty.emplace(start, DirtyRange{end, epoch});
+    g_epoch.store(epoch, std::memory_order_release);
 }
+
+uint64_t DirtyEpoch(uint32_t data, uint32_t size) {
+    if (!size) return 0;
+    const uint64_t start = TextureAddress(data), end = start + size;
+    std::lock_guard<std::mutex> lock(g_dirty_lock);
+    auto it = g_dirty.lower_bound(start);
+    uint64_t epoch = 0;
+    if (it != g_dirty.begin()) {
+        const auto prev = std::prev(it);
+        if (prev->second.end > start) epoch = prev->second.epoch;
+    }
+    for (; it != g_dirty.end() && it->first < end; ++it) epoch = std::max(epoch, it->second.epoch);
+    return epoch;
+}
+
+uint64_t DirtyRevision() { return g_epoch.load(std::memory_order_acquire); }
 
 bool CopySurfaceMemory(const Surface& src, const Surface& dst, uint32_t count, uint32_t rects, uint32_t points) {
     TextureDesc a, b;

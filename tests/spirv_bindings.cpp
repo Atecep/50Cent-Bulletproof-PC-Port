@@ -2,6 +2,8 @@
 #include "gpu/shaders.h"
 #include "core/log.h"
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <set>
@@ -68,6 +70,27 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target {
     // Exercise the in-memory cache as well as the compiler output.
     std::vector<uint32_t> cached;
     Check(gpu::CompileHlslToSpirv(source,"main",true,cached,&error) && words==cached, "cache preserves shader ABI");
+    Verify(cached);
+    // A changed device scope must bypass the process cache, including old failures.
+    const auto isolated = std::filesystem::path(argv[1]) / "isolated";
+    std::filesystem::remove_all(isolated);
+    gpu::SetSpirvCacheDir(isolated, "other-device");
+    Check(gpu::CompileHlslToSpirv(source, "main", true, cached, &error), "compile in a different device scope");
+    std::filesystem::path cachedFile;
+    for (const auto& file : std::filesystem::recursive_directory_iterator(isolated))
+        if (file.path().extension() == ".spv") cachedFile = file.path();
+    Check(!cachedFile.empty(), "new device scope must create a disk entry");
+    Check(cachedFile.parent_path().parent_path().filename() == "other-device",
+          "shader files must live below a compiler-specific directory");
+    gpu::SetSpirvCacheDir(argv[1], "binding-test");
+    const auto diskSize = std::filesystem::file_size(cachedFile);
+    {
+        std::ofstream corrupt(cachedFile, std::ios::binary | std::ios::trunc);
+        corrupt.write(reinterpret_cast<const char*>(words.data()), 4);
+    }
+    gpu::SetSpirvCacheDir(isolated, "other-device");
+    Check(gpu::CompileHlslToSpirv(source, "main", true, cached, &error), "recover a truncated shader module");
+    Check(std::filesystem::file_size(cachedFile) == diskSize, "replace the truncated shader cache entry");
     Verify(cached);
     // Upscaled render-target reads must sample the global descriptors instead
     // of spilling opaque HLSL arguments to function-local SPIR-V variables.

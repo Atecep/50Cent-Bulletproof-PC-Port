@@ -111,7 +111,23 @@ enum : uint32_t {
     kMPsCombinerCount = 0x1E60,
     kMPsDotMapping = 0x1E74,
     kMPsInputTexture = 0x1E78,
+    kMLogicOpEnable = 0x17BC,
+    kMLogicOp = 0x17C0,
     kMDepthClipControl = 0x1D78,
+    kMSmoothingControl = 0x1D7C,
+    kMPointParams = 0x318,
+    kMPointSprite = 0x31C,
+    kMPointSize = 0x43C,
+    kMPointScaleA = 0xA30,
+    kMPointScaleB = 0xA34,
+    kMPointScaleC = 0xA38,
+    kMPointRange = 0xA3C,
+    kMPointBias = 0xA48,
+    kMPointMin = 0xA4C,
+    kMReportContext = 0x1A8,
+    kMClearReport = 0x17C8,
+    kMCountEnable = 0x17CC,
+    kMGetReport = 0x17D0,
 };
 
 // texture stage state indices
@@ -153,12 +169,19 @@ struct Viewport {
 struct Surface {
     uint32_t header = 0;  // guest D3DSurface
     uint32_t data = 0, format = 0, size = 0;
+    uint32_t linear_ss = 0;  // XDK linear supersampling type, for presentation surfaces
 };
 
 enum class RasterDomain : uint32_t { Native, SquareOffset4 };
+constexpr uint32_t kSmoothingDefault = 0xFFFF0001;
+constexpr uint32_t kLogicOpOverride = 1u << 31;
 
 struct State {
-    std::array<uint32_t, 0x800> simple{};  // simple render states indexed by method / 4
+    std::array<uint32_t, 0x800> simple = [] {
+        std::array<uint32_t, 0x800> methods{};
+        methods[kMSmoothingControl >> 2] = kSmoothingDefault;
+        return methods;
+    }();  // simple render states indexed by method / 4
     std::array<uint32_t, kRsMax> rs{};     // deferred and complex render states by D3DRS
     std::array<std::array<uint32_t, kTssCount>, 4> tss{};
     std::array<uint32_t, 4> textures{};    // guest D3DBaseTexture pointers
@@ -166,6 +189,8 @@ struct State {
     struct Stream {
         uint32_t vb = 0;  // guest D3DVertexBuffer
         uint32_t stride = 0;
+        uint32_t data = 0;  // resolved DMA address for recorded vertex arrays
+        uint32_t type = 0;  // declaration type for an attribute bound directly
     };
     std::array<Stream, 16> streams{};
     uint32_t index_buffer = 0, index_data = 0, base_vertex = 0;
@@ -191,6 +216,8 @@ struct State {
     // and rects stay in the frame's. 1 for any other render target or multisample type.
     float super_x = 1, super_y = 1;
     RasterDomain raster_domain = RasterDomain::Native;
+    // The device presentation type only applies while the backbuffer is bound.
+    uint32_t backbuffer_multisample = 0;
     uint32_t world_anisotropy = 0;
     float draw_horizontal_scale = 1.0f;  // centred scale of a title's scoped overlay
 

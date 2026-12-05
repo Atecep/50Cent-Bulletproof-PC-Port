@@ -12,6 +12,15 @@ inline bool Perf() {
     return on;
 }
 
+// Per-process opt-in for a guest that reads native-resolution visibility reports.
+inline bool NativeVisibility() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("XBE_NATIVE_VISIBILITY");
+        return value && value[0] == '1' && value[1] == '\0';
+    }();
+    return enabled;
+}
+
 // XBE_CAPTURE_DIR: where F3 saves a frame, empty: F3 does not capture
 inline const std::filesystem::path& CaptureDir() {
     static const std::filesystem::path dir = [] {

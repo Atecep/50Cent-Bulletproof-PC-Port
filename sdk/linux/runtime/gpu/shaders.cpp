@@ -62,12 +62,31 @@ const ShaderHooks& Hooks() {
     return g_shader_hooks ? *g_shader_hooks : plain;
 }
 
-std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail; }
+std::string Common(PointShader point = PointShader::None) {
+    std::string source = kCommonHead + Hooks().Constants() + kCommonTail;
+    if (point != PointShader::None) source.insert(source.rfind("};"), "    float4 pointData;\n");
+    return source;
+}
 
 // vertex programs
 
 const char* kVsHelpers = R"(
-float4 mac_mul(float4 a, float4 b) { return (a == 0 || b == 0) ? (float4)0 : a * b; }
+float4 mac_mul(float4 a, float4 b) {
+    return (((asuint(a) & 0x7F800000u) == 0) || ((asuint(b) & 0x7F800000u) == 0)) ? (float4)0 : a * b;
+}
+float mac_dp3(float4 a, float4 b) {
+    precise float3 p = mac_mul(a, b).xyz;
+    return p.x + p.y + p.z;
+}
+float mac_dp4(float4 a, float4 b) {
+    precise float4 p = mac_mul(a, b);
+    return p.x + p.y + p.z + p.w;
+}
+// The NV2A comparison orders the register bits, including signed zeros and NaNs.
+uint4 mac_order(float4 v) {
+    uint4 bits = asuint(v);
+    return bits ^ ((bits >> 31) != 0 ? 0xFFFFFFFFu : 0x80000000u);
+}
 int mac_arl(float v) { return (int)floor(v + 1e-3); }
 // magnitude clamped between 1 / 2^64 and 2^64, sign kept
 float magclamp(float v) { float m = clamp(abs(v), 5.42101e-20, 1.84467e+19); return v < 0 ? -m : m; }
@@ -89,7 +108,7 @@ float4 ilu_log(float v) {
 float4 ilu_lit(float4 s) {
     const float cap = 127.99609375;
     float diffuse = max(s.x, 0);
-    float spec = exp2(clamp(s.w, -cap, cap) * log2(max(s.y, 0)));
+    float spec = s.w == 0 ? 1 : exp2(clamp(s.w, -cap, cap) * log2(max(s.y, 0)));
     return float4(1, diffuse, diffuse > 0 ? spec : 0, 1);
 }
 float fogfactor(float d) {
@@ -124,8 +143,6 @@ std::string Src(const Tok& k, int which, uint16_t regs) {
         neg = k.f(2, 10, 1);
         sw[0] = k.f(2, 8, 2), sw[1] = k.f(2, 6, 2), sw[2] = k.f(2, 4, 2), sw[3] = k.f(2, 2, 2);
         reg = k.f(2, 0, 2) << 2 | k.f(3, 30, 2), mux = k.f(3, 28, 2);
-        uint32_t ilu = k.f(1, 25, 3);
-        if (ilu >= 2 && ilu <= 6) sw[1] = sw[2] = sw[3] = sw[0];  // scalar ops read x
     }
     // mux: 1 temporary (R12 reads oPos), 2 input, 3 constant
     std::string base;
@@ -150,14 +167,14 @@ std::string MacExpr(uint32_t op, const std::string& a, const std::string& b, con
         case 2: return "mac_mul(" + a + ", " + b + ")";
         case 3: return "(" + a + " + " + c + ")";
         case 4: return "(mac_mul(" + a + ", " + b + ") + " + c + ")";
-        case 5: return "dot(" + a + ".xyz, " + b + ".xyz).xxxx";
-        case 6: return "dot(float4(" + a + ".xyz, 1), " + b + ").xxxx";
-        case 7: return "dot(" + a + ", " + b + ").xxxx";
-        case 8: return "float4(1, " + a + ".y * " + b + ".y, " + a + ".z, " + b + ".w)";
+        case 5: return "mac_dp3(" + a + ", " + b + ").xxxx";
+        case 6: return "mac_dp4(float4(" + a + ".xyz, 1), " + b + ").xxxx";
+        case 7: return "mac_dp4(" + a + ", " + b + ").xxxx";
+        case 8: return "float4(1, mac_mul(" + a + ", " + b + ").y, " + a + ".z, " + b + ".w)";
         case 9: return "min(" + a + ", " + b + ")";
         case 10: return "max(" + a + ", " + b + ")";
-        case 11: return "(float4)(" + a + " < " + b + ")";
-        case 12: return "(float4)(" + a + " >= " + b + ")";
+        case 11: return "(float4)(mac_order(" + a + ") < mac_order(" + b + "))";
+        case 12: return "(float4)(mac_order(" + a + ") >= mac_order(" + b + "))";
         case 13: return a;
         default: return "(float4)0";
     }
@@ -188,8 +205,9 @@ std::string VsInputStruct(uint16_t regs) {
 }
 
 // the input struct and the head of main: elements read raw are finished into float4 i.vN first
-std::string VsInputs(uint16_t regs, uint64_t decode) {
-    if (!decode) return VsInputStruct(regs) + "VOut main(VIn i) {\n";
+std::string VsInputs(uint16_t regs, uint64_t decode, PointShader point) {
+    const std::string corner = point == PointShader::None ? "" : ", uint corner : SV_VertexID";
+    if (!decode) return VsInputStruct(regs) + "VOut main(VIn i" + corner + ") {\n";
     std::string raw = "struct VRaw {\n", in = "struct VIn {\n", body;
     bool packed = false;
     for (int r = 0; r < 16; r++) {
@@ -214,7 +232,7 @@ std::string VsInputs(uint16_t regs, uint64_t decode) {
              "    int3 v = int3(int(u << 21) >> 21, int(u << 10) >> 21, int(u) >> 22);\n"
              "    return float4(max(float3(v) / float3(1023, 1023, 511), -1), 1);\n"
              "}\n";
-    return s + "VOut main(VRaw ri) {\n    VIn i;\n" + body;
+    return s + "VOut main(VRaw ri" + corner + ") {\n    VIn i;\n" + body;
 }
 
 const char* kVsEpilogue = R"(
@@ -254,6 +272,31 @@ const char* kVsPrologue = R"(
     float4 oT0 = float4(0, 0, 0, 1), oT1 = float4(0, 0, 0, 1), oT2 = float4(0, 0, 0, 1), oT3 = float4(0, 0, 0, 1);
 )";
 
+std::string PointEpilogue(std::string source, PointShader point, bool programmable) {
+    if (point == PointShader::None) return source;
+    std::string expansion = programmable ? R"(
+    float size = pointData.y != 0 ? oPts.x : pointData.x;
+    float side = size == 0 ? 1 : size < 1 ? 0 : size == 63 ? 64 : ceil(min(size, 64.0));
+)" : R"(
+    float side = max(1.0, floor(min(pointData.x, 63.875)));
+)";
+    // Guest screen coordinates address integer pixel centres. The two host
+    // triangles use pixel edges and share the same clip-space Z and W.
+    expansion += R"(
+    float2 uv = float2(corner & 1, (corner >> 1) & 1);
+    if (side == 0 || !isfinite(side) || o.pos.w <= 0) {
+        o.pos = float4(0, 0, -1, 1);
+    } else {
+        float2 pixels = (float2(o.pos.x, -o.pos.y) / o.pos.w + 1) * 0.5 * surf.xy;
+        float2 edge = floor(pixels + 0.5) - floor(side * 0.5) + side * uv;
+        o.pos.xy = (edge * 2 / surf.xy - 1) * float2(1, -1) * o.pos.w;
+    }
+)";
+    if (point == PointShader::Sprite) expansion += "    o.tc3 = float4(uv, 0, 1);\n";
+    source.insert(source.rfind("    return o;"), expansion);
+    return source;
+}
+
 // combiners
 
 struct In {
@@ -283,9 +326,11 @@ struct Ps {
             case 11: return "t3";
             case 12: return "r0";
             case 13: return "r1";
-            case 14:
-                return F("%s(float4(%s.rgb + %s.rgb, 0))", clamp_sum ? "saturate" : "", inv_v1 ? "(1 - v1)" : "v1",
-                         inv_r0 ? "(1 - r0)" : "r0");
+            case 14: {
+                const char* specular = inv_v1 ? "1 - max(v1.rgb, 0)" : "max(v1.rgb, 0)";
+                const char* spare = inv_r0 ? "1 - max(r0.rgb, 0)" : "max(r0.rgb, 0)";
+                return F("%s(float4((%s) + (%s), 0))", clamp_sum ? "saturate" : "", specular, spare);
+            }
             case 15: return "float4(" + e + " * " + f + ", 0)";
             default: return "float4(0,0,0,0)";
         }
@@ -354,16 +399,20 @@ struct Ps {
                                        cd.c_str(), T, ab.c_str())
                                    : "(" + ab + " + " + cd + ")";
         code += F("%s ms%s = clamp((%s)%s, -1, 1);\n", T, n, T, Map(sum, map).c_str());
+        // A shared destination receives CD, even if CD's own destination is DISCARD.
+        const bool sharedAb = ab_dst == cd_dst || ab_dst == sum_dst;
+        const bool sharedSum = sum_dst == ab_dst || sum_dst == cd_dst;
         std::string post;
         if (const char* r = Dest(ab_dst)) {
-            post += F("%s.%s = ab%s;\n", r, m, n);
+            post += F("%s.%s = %s%s;\n", r, m, sharedAb ? "cd" : "ab", n);
             if (!alpha && (fl & 0x80)) post += F("%s.a = abc.b;\n", r);
         }
         if (const char* r = Dest(cd_dst)) {
             post += F("%s.%s = cd%s;\n", r, m, n);
             if (!alpha && (fl & 0x40)) post += F("%s.a = cdc.b;\n", r);
         }
-        if (const char* r = Dest(sum_dst)) post += F("%s.%s = ms%s;\n", r, m, n);
+        if (!sharedSum)
+            if (const char* r = Dest(sum_dst)) post += F("%s.%s = ms%s;\n", r, m, n);
         return post;
     }
 };
@@ -652,6 +701,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
         k.dot_mapping = d[55];
         k.input_texture = d[56];
         k.compare_mode = d[42];
+        k.fade_overlay = Hooks().FadeOverlay(s, k);
         return k;
     }
     // the console's stages divide by q; a vertex program's q is its own
@@ -668,11 +718,12 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     return k;
 }
 
-std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, uint64_t decode) {
-    std::string s = Common();
+std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, uint64_t decode, PointShader point) {
+    std::string s = Common(point);
     s += kVsHelpers;
-    s += VsInputs(regs, decode);
+    s += VsInputs(regs, decode, point);
     s += kVsPrologue;
+    if (point != PointShader::None) s += "    oPts = pointData.x;\n";
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
         Tok k{&prog[n]};
         uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3);
@@ -707,9 +758,10 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
         if (k.f(3, 0, 1)) break;  // last instruction
     }
     s += kVsEpilogue;
-    return s;
+    return PointEpilogue(std::move(s), point, true);
 }
 
+constexpr uint32_t kFixedRangeFog = 1u << 4;
 FixedKey MakeFixedKey(const State& s) {
     FixedKey f;
     if (s.rs[kRsLighting]) {
@@ -720,6 +772,9 @@ FixedKey MakeFixedKey(const State& s) {
         for (int i = 0; i < 8; i++)
             if ((s.light_enable >> i) & 1) f.types |= (s.lights[size_t(i)][0] & 3) << (i * 2);
     }
+    const uint32_t fogMode = s.rs[kRsFogTableMode];
+    if (s.rs[kRsFogEnable] && s.rs[kRsRangeFogEnable] && fogMode >= 1 && fogMode <= 3)
+        f.light |= kFixedRangeFog;
     for (int t = 0; t < 4; t++) {
         uint32_t tci = s.tss[size_t(t)][kTssTexCoordIndex], ttf = s.tss[size_t(t)][kTssTextureTransformFlags];
         uint32_t set = tci & 3, size = 2;
@@ -738,10 +793,10 @@ FixedKey MakeFixedKey(const State& s) {
 }
 
 // D3D's fixed function vertex pipeline: transform, lighting in view space, texture coordinate generation and transforms
-std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& f) {
-    std::string s = Common();
+std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& f, PointShader point) {
+    std::string s = Common(point);
     s += kVsHelpers;
-    s += VsInputs(regs, decode);
+    s += VsInputs(regs, decode, point);
     s += kVsPrologue;
     auto v = [&](int r, const char* def) { return (regs >> r) & 1 ? F("i.v%d", r) : std::string(def); };
     bool lit = !pretransformed && (f.light & 1);
@@ -819,7 +874,7 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
         s += "    }\n";
     }
     s += "    oFog = " + v(5, "float4(0,0,0,0)") + ";\n";
-    if (pretransformed) return s + kVsEpilogue;
+    if (pretransformed) return PointEpilogue(s + kVsEpilogue, point, false);
     s += R"(
     VOut o;
     // like the pretransformed ones, target sized passes end half a console pixel short of the far edges
@@ -835,15 +890,17 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     o.tc1 = oT1;
     o.tc2 = oT2;
     o.tc3 = oT3;
-    o.fogamt = fogfactor(abs(cp.z));
-    return o;
-}
 )";
-    return s;
+    s += (f.light & kFixedRangeFog) ? "    o.fogamt = fogfactor(length(vp));\n"
+                                   : "    o.fogamt = fogfactor(abs(cp.z));\n";
+    s += "    return o;\n}\n";
+    return PointEpilogue(std::move(s), point, false);
 }
 
 std::string PixelHlsl(const PixelKey& k) {
     std::string s = Common();
+    if (k.smoothing & (kCoverageMask | kCoverageAlpha))
+        s.insert(s.rfind("};"), "    float4 pointData;\n    float4 coverage;\n");
     s += PsHelpers();
     for (int i = 0; i < 4; i++) {
         const TexInfo& t = k.tex[i];
@@ -925,7 +982,35 @@ std::string PixelHlsl(const PixelKey& k) {
         body += "cur.rgb = saturate(cur.rgb + v1.rgb);\n";
         body += "float4 outc = float4(lerp(fogin.rgb, cur.rgb, fogin.a), cur.a);\n";
     }
-    body += "alphatest(outc.a);\n" + Hooks().Output() + "return outc;\n}\n";
+    body += "alphatest(outc.a);\n";
+    if (k.fade_overlay) {
+        body += R"(
+float2 uv = tc0.xy / tc0.w;
+float2 edge = min(uv, 1 - uv);
+outc.a = saturate(outc.a) * 0.35 * smoothstep(0.02, 0.22, edge.x) * smoothstep(0.02, 0.22, edge.y);
+)";
+    }
+    if (k.smoothing & (kCoverageMask | kCoverageAlpha)) {
+        body += "int2 backing = int2(floor(i.pos.xy * coverage.xy - float2(coverage.z, 0)));\n";
+        if (k.smoothing & kCoverageSquare)
+            body += "int2 pixel = backing >> 1; uint sampleBit = (backing.x & 1) + 2 * (backing.y & 1);\n";
+        else
+            body += "int2 pixel = backing; uint sampleBit = 0;\n";
+        body += "uint parity = (pixel.x & 1) + 2 * (pixel.y & 1);\n";
+        if (k.smoothing & kCoverageMask)
+            body += "if (((uint(coverage.w) >> (parity * 4 + sampleBit)) & 1u) == 0) discard;\n";
+        if (k.smoothing & kCoverageAlpha) {
+            body += "uint rank = (0x01030200u >> (8 * parity)) & 3u;\n";
+            if (k.smoothing & kCoverageSquare)
+                body += "rank += 4 * (3 - sampleBit);\n"
+                        "uint occupied = uint(floor(saturate(outc.a) * 16.0 + 0.5));\n";
+            else
+                body += "uint occupied = uint(floor(saturate(outc.a) * 4.0 + 0.5));\n";
+            body += "if (rank >= occupied) discard;\n";
+        }
+    }
+    if (k.smoothing & kCoverageOpaque) body += "outc.a = 1;\n";
+    body += Hooks().Output() + "return outc;\n}\n";
     s += body;
     return k.quad ? QuadHlsl(std::move(s)) : s;
 }

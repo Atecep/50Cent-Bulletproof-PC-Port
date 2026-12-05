@@ -26,23 +26,38 @@ static void TestControllerCamera() {
     using namespace controller_camera;
     constexpr float radiansPerDegree = std::numbers::pi_v<float> / 180.0f;
     assert(PitchInput(0.0f) == 0.0f);
-    assert(PitchGain(0.0f) == 1.0f);
+    assert(PitchGain(0.0f, 0.0f) == 1.0f);
     for (float stick : {0.095f, 0.25f, 0.356f, 0.62f, 1.0f}) {
         const auto pitch = PitchInput(stick);
         assert(PitchInput(-stick) == -pitch);
-        assert(PitchGain(-stick) == PitchGain(stick));
+        assert(PitchGain(-stick, stick) == PitchGain(stick, stick));
         assert(std::abs(pitch) < 0.9999f);
-        const float pitchRate = 42.0f * radiansPerDegree * pitch * pitch * PitchGain(stick);
-        const float yawRate = (stick <= 0.25f ? 30.0f * radiansPerDegree : 3.9f) * stick;
+        const float pitchRate = 42.0f * radiansPerDegree * pitch * pitch * PitchGain(stick, stick);
+        const float yawRate = TurnGain(stick) * stick;
         assert(std::abs(pitchRate - yawRate) < 0.00001f);
         for (float fps : {30.f, 60.f, 90.f, 120.f}) {
-            const float nativeStep = stick <= 0.25f ? yawRate / fps : stick * 0.065f;
-            const float corrected = nativeStep + YawCapCorrection(stick, nativeStep, 0.065f, 1.0f / fps);
-            assert(std::abs(corrected * fps - yawRate) < 0.00001f);
-            assert(YawCapCorrection(-stick, -nativeStep, 0.065f, 1.0f / fps) ==
-                   -YawCapCorrection(stick, nativeStep, 0.065f, 1.0f / fps));
+            const float step = YawStep(stick, stick, 0.5f, 1.0f / fps);
+            assert(std::abs(step * fps - yawRate * 0.5f) < 1e-5f);
+            assert(YawStep(-stick, stick, 0.5f, 1.0f / fps) == -step);
         }
     }
+    for (float radius : {0.25f, 0.30f, 0.35f, 0.475f, 0.50f, 0.70f, 1.0f}) {
+        const float expected = std::clamp((radius - 0.30f) / 0.70f, 0.f, 1.f);
+        for (int angle : {0, 15, 30, 45, 60, 90, 135, 225, 315}) {
+            const float x = std::cos(angle * radiansPerDegree);
+            const float y = std::sin(angle * radiansPerDegree);
+            const auto stick = RadialRightStick(x * radius, y * radius);
+            assert(std::abs(stick.x - x * expected) < 1e-6f);
+            assert(std::abs(stick.y - y * expected) < 1e-6f);
+            const float yaw = 60.f * YawStep(stick.x, stick.radius, 1.f, 1.f / 60.f);
+            const float pitch = PitchInput(stick.y);
+            const float pitchRate = 42.f * radiansPerDegree * pitch * pitch * PitchGain(stick.y, stick.radius);
+            assert(std::abs(yaw - x * expected * TurnGain(expected)) < 1e-5f);
+            assert(std::abs(pitchRate - std::abs(y) * expected * TurnGain(expected)) < 1e-5f);
+        }
+    }
+    const auto saturated = RadialRightStick(1.f, -1.f);
+    assert(std::abs(std::hypot(saturated.x, saturated.y) - 1.f) < 1e-6f);
     assert(YawCapCorrection(0.0f, 0.02f, 0.065f, 1.0f / 120.0f) == 0.0f);
     assert(YawCapCorrection(0.6f, 0.02f, 0.065f, 1.0f / 120.0f) == 0.0f);
     assert(YawCapCorrection(0.6f, -0.039f, 0.065f, 1.0f / 120.0f) == 0.0f);
@@ -710,6 +725,15 @@ int main() {
     float lookVal = -999.f;
     assert(input::DesktopLook(2, lookVal) && lookVal == 0.0f);
     assert(input::DesktopLook(3, lookVal) && lookVal == 0.0f);
+
+    input::UpdateControllerActivity(true, true);
+    input::DesktopEvent(motionEvent);
+    assert(!input::IsMouseActive());
+    assert(!input::ConsumeMouseDelta(dx, dy));
+    input::UpdateControllerActivity(false, false);
+    input::DesktopEvent(motionEvent);
+    assert(input::IsMouseActive());
+    assert(input::ConsumeMouseDelta(dx, dy));
 
     // Test 11: PreferController disables mouse active and restores native pad read
     input::PreferController();

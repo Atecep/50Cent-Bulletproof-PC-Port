@@ -4,6 +4,13 @@
 
 namespace gpu {
 
+constexpr uint32_t LinearSupersampleType(uint32_t type) {
+    switch (type) {
+        case 0x2021: case 0x2012: case 0x2022: return type;
+        default: return 0;
+    }
+}
+
 // XDK 5849: 0x24CDE0 and 0x24C740 select SQUARE_OFFSET_4 for mode 2
 // on a non-backbuffer target whose surface format is pitched (0x254090).
 constexpr RasterDomain RenderTargetRasterDomain(uint32_t mode, const Surface& color,

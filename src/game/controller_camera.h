@@ -12,21 +12,44 @@ constexpr float kReferenceHz = 60.0f;
 constexpr float kFineTurnLimit = 0.25f;
 constexpr float kMaxRegularPitchInput = 0.999f;
 constexpr float kDefaultYawCap = 0.065f;
+constexpr float kFineYawRate = 30.0f * std::numbers::pi_v<float> / 180.0f;
+constexpr float kFastYawRate = kDefaultYawCap * kReferenceHz;
+
+struct RightStick {
+    float x = 0, y = 0, radius = 0;
+};
+
+inline RightStick RadialRightStick(float x, float y) {
+    constexpr float deadzone = 0.30f;
+    const float length = std::hypot(x, y);
+    if (length <= deadzone) return {};
+    const float radius = (std::min(length, 1.0f) - deadzone) / (1.0f - deadzone);
+    const float gain = radius / length;
+    return {x * gain, y * gain, radius};
+}
+
+inline float TurnGain(float radius) {
+    // Interpolate the gain by deflection, with no history or temporal filtering.
+    const float t = std::clamp((radius - kFineTurnLimit) / 0.25f, 0.0f, 1.0f);
+    return std::lerp(kFineYawRate, kFastYawRate, t * t * (3.f - 2.f * t));
+}
+
+inline float YawStep(float stick, float radius, float sensitivity, float elapsed) {
+    return stick * TurnGain(radius) * sensitivity * elapsed;
+}
 
 inline float PitchInput(float stick) {
     // Stay below the guest's separate full-deflection pitch acceleration.
     return std::clamp(stick, -kMaxRegularPitchInput, kMaxRegularPitchInput);
 }
 
-inline float PitchGain(float stick) {
+inline float PitchGain(float stick, float radius) {
     const float magnitude = std::abs(stick);
     if (magnitude == 0.0f) return 1.0f;
     constexpr float radiansPerDegree = std::numbers::pi_v<float> / 180.0f;
-    const float yawRate = magnitude <= kFineTurnLimit ? 30.0f * radiansPerDegree
-                                                     : kDefaultYawCap * kReferenceHz;
     // Within the regular pitch branch the guest applies the stick twice.
     const float pitchInput = std::abs(PitchInput(stick));
-    return (yawRate * magnitude) / (42.0f * radiansPerDegree * pitchInput * pitchInput);
+    return (TurnGain(radius) * magnitude) / (42.0f * radiansPerDegree * pitchInput * pitchInput);
 }
 
 inline float YawCapCorrection(float stick, float guestStep, float cap, float elapsed) {

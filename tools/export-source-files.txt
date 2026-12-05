@@ -81,6 +81,8 @@ sdk/linux/runtime/gpu/backend.h
 sdk/linux/runtime/gpu/cas/ffx_a.h
 sdk/linux/runtime/gpu/cas/ffx_cas.h
 sdk/linux/runtime/gpu/dxgi_format.h
+sdk/linux/runtime/gpu/graphics_cache.h
+sdk/linux/runtime/gpu/point_raster.h
 sdk/linux/runtime/gpu/raster_domain.h
 sdk/linux/runtime/gpu/render_thread.cpp
 sdk/linux/runtime/gpu/shaders.cpp
@@ -95,8 +97,12 @@ sdk/linux/runtime/gpu/texture.cpp
 sdk/linux/runtime/gpu/texture.h
 sdk/linux/runtime/gpu/vertex.cpp
 sdk/linux/runtime/gpu/vertex.h
+sdk/linux/runtime/gpu/visibility.h
 sdk/linux/runtime/gpu/vulkan.cpp
 sdk/linux/runtime/gpu/vulkan.h
+sdk/linux/runtime/gpu/vulkan_frame_fence.h
+sdk/linux/runtime/gpu/vulkan_pipeline_cache.h
+sdk/linux/runtime/gpu/vulkan_pipeline_key.h
 sdk/linux/runtime/kernel/boot.cpp
 sdk/linux/runtime/kernel/crypto.cpp
 sdk/linux/runtime/kernel/crypto.h
@@ -121,6 +127,7 @@ sdk/linux/runtime/xdk/d3d8.h
 sdk/linux/runtime/xdk/dsound.cpp
 sdk/linux/runtime/xdk/hle.h
 sdk/linux/runtime/xdk/layout.h
+sdk/linux/runtime/xdk/push_buffer.h
 sdk/linux/runtime/xdk/winsock_compat.h
 sdk/linux/runtime/xdk/xapi.cpp
 sdk/linux/runtime/xdk/xnet.cpp

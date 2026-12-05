@@ -17,13 +17,34 @@ X86_EXTERN_FUNC(__imp__sub_00090DF0);
 
 namespace {
 
-struct ControllerCameraFrame {
+struct CameraInputFrame;
+thread_local CameraInputFrame* cameraInput = nullptr;
+
+struct CameraInputFrame {
+    CameraInputFrame* previous = cameraInput;
+    const bool mouse = input::IsMouseActive();
+    const uint32_t pad = kernel::R32(0x00359730);
+    controller_camera::RightStick stick;
     float elapsed = 0.0f;
     float yawInput = 0.0f;
     float yawCap = 0.0f;
-};
+    float yawSensitivity = 0.0f;
+    bool hasTarget = true;
 
-thread_local ControllerCameraFrame* controllerFrame = nullptr;
+    CameraInputFrame() {
+        if (!mouse && pad) {
+            // The guest keeps its latest XINPUT_STATE at pad + 0xE4.
+            // Read the original shorts before its per-axis filter, matching
+            // the guest's Y sign in the normalized axis getter.
+            const float x = int16_t(kernel::R16(pad + 0xF6)) / 32767.f;
+            const float y = -int16_t(kernel::R16(pad + 0xF8)) / 32767.f;
+            stick = controller_camera::RadialRightStick(x, y);
+        }
+        cameraInput = this;
+    }
+
+    ~CameraInputFrame() { cameraInput = previous; }
+};
 
 // The native sensitivity selectors run from 0 to 10 and reset to the middle.
 constexpr uint32_t kYawSensitivitySetting = 0x00323470;
@@ -40,23 +61,25 @@ float& GuestFloat(uint8_t* base, uint32_t address) {
 X86_FUNC(sub_00017890) {
     const auto caller = kernel::R32(ctx.esp);
     __imp__sub_00017890(ctx, base);
-    if (controllerFrame && caller == 0x94047 && !input::DesktopUsesKeyboardPrompts()) {
-        const auto pad = kernel::R32(0x00359730);
-        if (pad) {
-            controllerFrame->elapsed = static_cast<float>(X87_ST(0));
-            // Apply the new default to each axis independently, in the
-            // camera's local copies of the selected sensitivities.
-            auto& yawSensitivity = GuestFloat(base, ctx.esp + 0x28);
-            auto& pitchSensitivity = GuestFloat(base, ctx.esp + 0x24);
-            if (kernel::R32(kYawSensitivitySetting) == kDefaultSensitivityIndex) {
-                yawSensitivity *= kDefaultSensitivityScale;
-            }
-            if (kernel::R32(kPitchSensitivitySetting) == kDefaultSensitivityIndex) {
-                pitchSensitivity *= kDefaultSensitivityScale;
-            }
-            controllerFrame->yawCap = GuestFloat(base, ctx.esi + 0x1D8) * yawSensitivity;
-            const float pitchInput = GuestFloat(base, pad + 0x48);
-            pitchSensitivity *= controller_camera::PitchGain(pitchInput);
+    if (cameraInput && caller == 0x94047 && !cameraInput->mouse && cameraInput->pad) {
+        auto& frame = *cameraInput;
+        frame.elapsed = static_cast<float>(X87_ST(0));
+        auto& yawSensitivity = GuestFloat(base, ctx.esp + 0x28);
+        auto& pitchSensitivity = GuestFloat(base, ctx.esp + 0x24);
+        if (kernel::R32(kYawSensitivitySetting) == kDefaultSensitivityIndex) {
+            yawSensitivity *= kDefaultSensitivityScale;
+        }
+        if (kernel::R32(kPitchSensitivitySetting) == kDefaultSensitivityIndex) {
+            pitchSensitivity *= kDefaultSensitivityScale;
+        }
+        frame.yawSensitivity = yawSensitivity;
+        frame.yawCap = GuestFloat(base, ctx.esi + 0x1D8) * yawSensitivity;
+        pitchSensitivity *= controller_camera::PitchGain(frame.stick.y, frame.stick.radius);
+        // The guest reads this player/target pair in its native aim branch.
+        const auto player = ctx.edi ? kernel::R32(ctx.edi) : 0;
+        if (player) {
+            const auto target = kernel::R32(player + 0x3C0C);
+            frame.hasTarget = target && base[target + 0x74];
         }
     }
     static const bool trace = std::getenv("XBE_MOUSE_TRACE") != nullptr;
@@ -101,42 +124,45 @@ X86_FUNC(sub_0011F1F0) {
             __imp__sub_0011F1F0(ctx, base);
             return;
     }
-    float value = 0.0f;
-    if ((axis == 2 || axis == 3) && input::DesktopLook(axis, value)) {
-        ctx.eax = axis;
-        x87_push(ctx, value);
-        ctx.esp += 8;
-    } else {
+    if (!cameraInput || (axis != 2 && axis != 3) ||
+        (!cameraInput->mouse && ctx.ecx != cameraInput->pad)) {
         __imp__sub_0011F1F0(ctx, base);
-        if (controllerFrame && controllerFrame->elapsed > 0.0f) {
-            switch (caller) {
-                case 0x94088: case 0x940C1:
-                    X87_ST(0) = controller_camera::PitchInput(static_cast<float>(X87_ST(0)));
-                    break;
-                case 0x940FA: case 0x94136:
-                    controllerFrame->yawInput = static_cast<float>(X87_ST(0));
-                    // 0x940FA returns to the guest's inverted-X branch.
-                    if (caller == 0x940FA) controllerFrame->yawInput = -controllerFrame->yawInput;
-                    break;
-            }
+        return;
+    }
+    auto& frame = *cameraInput;
+    float value = 0.0f;
+    if (!frame.mouse) {
+        value = axis == 2 ? frame.stick.x : frame.stick.y;
+        if (caller == 0x94088 || caller == 0x940C1) {
+            value = controller_camera::PitchInput(value);
+        } else if (caller == 0x940FA || caller == 0x94136) {
+            // 0x940FA returns to the guest's inverted-X branch.
+            frame.yawInput = caller == 0x940FA ? -value : value;
         }
     }
+    ctx.eax = axis;
+    x87_push(ctx, value);
+    ctx.esp += 8;
 }
 
 // Active gameplay camera routine (Mission 0)
 X86_FUNC(sub_00094000) {
-    if (!input::IsMouseActive()) {
-        ControllerCameraFrame frame;
-        const auto previousFrame = controllerFrame;
+    CameraInputFrame frame;
+    if (!frame.mouse) {
         const auto camera = ctx.ecx;
         const auto angles = kernel::R32(ctx.esp + 4);
-        controllerFrame = camera && angles ? &frame : nullptr;
         __imp__sub_00094000(ctx, base);
-        controllerFrame = previousFrame;
-        if (frame.yawInput != 0.0f && !base[0x0032301C] && !base[camera + 0x220]) {
+        if (camera && angles && frame.yawInput != 0.0f && !base[0x0032301C] && !base[camera + 0x220]) {
             const float step = GuestFloat(base, camera + 0x1CC);
-            GuestFloat(base, angles + 4) += controller_camera::YawCapCorrection(
-                frame.yawInput, step, frame.yawCap, frame.elapsed);
+            auto& yaw = GuestFloat(base, angles + 4);
+            if (!frame.hasTarget && frame.elapsed > 0.0f && frame.yawInput * step > 0.f) {
+                // Replace only the applied stick step. Keep native state,
+                // the separate scripted yaw offset, and target-dependent yaw.
+                yaw += controller_camera::YawStep(frame.yawInput, frame.stick.radius,
+                                                  frame.yawSensitivity, frame.elapsed) - step;
+            } else {
+                yaw += controller_camera::YawCapCorrection(frame.yawInput, step, frame.yawCap, frame.elapsed);
+            }
         }
         return;
     }
@@ -189,7 +215,8 @@ X86_FUNC(sub_00094000) {
 
 // Free / exploration camera routine
 X86_FUNC(sub_00090DF0) {
-    if (!input::IsMouseActive()) {
+    CameraInputFrame frame;
+    if (!frame.mouse) {
         __imp__sub_00090DF0(ctx, base);
         return;
     }

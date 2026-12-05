@@ -298,8 +298,8 @@ void DoOpenGameWindow(bool apply) {
 // thread), finish the ImGui Vulkan backend on this thread under UiLock.
 void TryInitImGuiVulkan() {
     if (g_imgui_vulkan.load(std::memory_order_relaxed) || !ImGui::GetCurrentContext()) return;
-    const gpu::VulkanHandles& h = gpu::GetVulkanHandles();
-    if (h.device == VK_NULL_HANDLE || h.renderPass == VK_NULL_HANDLE) return;
+    const auto h = gpu::GetVulkanHandles();
+    if (h.device == VK_NULL_HANDLE || h.renderPass == VK_NULL_HANDLE || h.imageCount < h.minImageCount) return;
     std::lock_guard lock(UiLock());
     if (g_imgui_vulkan.load(std::memory_order_relaxed)) return;
     ImGui_ImplVulkan_InitInfo info{};
@@ -644,9 +644,12 @@ int main(int argc, char** argv) {
     // before ImGui destroys it - validation otherwise reports vkDestroyPipeline
     // on a pipeline still in use by a command buffer at shutdown.
     if (app::g_imgui_vulkan.load(std::memory_order_relaxed)) {
-        const gpu::VulkanHandles& vh = gpu::GetVulkanHandles();
-        if (vh.device != VK_NULL_HANDLE) vkDeviceWaitIdle(vh.device);
-        ImGui_ImplVulkan_Shutdown();
+        const auto vh = gpu::GetVulkanHandles();
+        const VkResult idle = vh.device != VK_NULL_HANDLE ? vkDeviceWaitIdle(vh.device) : VK_SUCCESS;
+        if (idle == VK_SUCCESS || idle == VK_ERROR_DEVICE_LOST)
+            ImGui_ImplVulkan_Shutdown();
+        else
+            LOGE("vulkan: vkDeviceWaitIdle failed during UI teardown (%d); retaining submitted resources until process exit", int(idle));
     }
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

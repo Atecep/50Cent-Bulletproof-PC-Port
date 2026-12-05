@@ -28,6 +28,7 @@ struct TextureDesc {
     uint32_t pitch = 0;  // linear formats only
     bool cube = false;
     bool linear = false;
+    bool operator==(const TextureDesc&) const = default;
 };
 
 bool Describe(uint32_t header, TextureDesc& out);
@@ -50,7 +51,10 @@ bool CopySurfaceMemory(const Surface& src, const Surface& dst, uint32_t count, u
 
 // the title locked a resource, the next bind re-uploads it
 void MarkDirty(uint32_t resource);
-uint64_t DirtyEpoch(uint32_t data_va);
+void MarkDirtyRange(uint32_t data_va, uint32_t size);
+uint64_t DirtyEpoch(uint32_t data_va, uint32_t size);
+uint64_t DirtyRevision();
+uint32_t TextureAddress(uint32_t data);
 
 // vertex declarations and pixel shader constant routing, both follow the XDK's definitions
 void ParseDeclaration(VertexShader& vs);

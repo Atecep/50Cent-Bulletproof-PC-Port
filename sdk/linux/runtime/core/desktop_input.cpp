@@ -43,6 +43,7 @@ bool focused = false;
 bool gameplay = false;
 bool keyboard = true;
 bool keyboardPrompts = true;
+bool rightStickHeld = false;
 bool menuShift = false;
 bool captured = false;
 bool weaponSelector = false;
@@ -136,7 +137,7 @@ void DesktopEvent(const SDL_Event& e) {
         }
         break;
     case SDL_EVENT_MOUSE_MOTION:
-        if (focused && captured && gameplay) {
+        if (focused && captured && gameplay && !rightStickHeld) {
             keyboard = true;
             // Only a deliberate relative movement takes over the captions.
             if (e.motion.which != SDL_TOUCH_MOUSEID &&
@@ -174,22 +175,28 @@ void DesktopTick(SDL_Window* window) {
 }
 
 void DesktopCamera() {
-    std::lock_guard guard(lock);
-    lastCamera = Clock::now();
-    if (pendingX != 0 || pendingY != 0) {
+    static const bool trace = std::getenv("XBE_MOUSE_TRACE") != nullptr;
+    float dx, dy;
+    {
+        std::lock_guard guard(lock);
+        lastCamera = Clock::now();
+        if (pendingX == 0 && pendingY == 0) return;
         keyboard = true;
-        LOGR("desktop input: relative delta %.2f %.2f", pendingX, pendingY);
+        if (!trace) return;
+        dx = pendingX;
+        dy = pendingY;
     }
+    LOGR("desktop input: relative delta %.2f %.2f", dx, dy);
 }
 
 bool IsMouseActive() {
     std::lock_guard guard(lock);
-    return focused && captured && keyboard;
+    return focused && captured && keyboard && !rightStickHeld;
 }
 
 bool ConsumeMouseDelta(float& dx, float& dy) {
     std::lock_guard guard(lock);
-    if (!focused || !captured || !keyboard) {
+    if (!focused || !captured || !keyboard || rightStickHeld) {
         dx = dy = 0.0f;
         return false;
     }
@@ -217,14 +224,16 @@ void SetMouseCapturedForTest(bool c) {
 
 bool DesktopLook(int axis, float& value) {
     std::lock_guard guard(lock);
-    if (!focused || !captured || !keyboard) return false;
+    if (!focused || !captured || !keyboard || rightStickHeld) return false;
     (void)axis;
     value = 0.0f;
     return true;
 }
 
-void PreferController() {
+void UpdateControllerActivity(bool active, bool rightStickActive) {
     std::lock_guard guard(lock);
+    rightStickHeld = rightStickActive;
+    if (!active && !rightStickHeld) return;
     keyboardPrompts = false;
     if (!keyboard) return;
     keyboard = false;

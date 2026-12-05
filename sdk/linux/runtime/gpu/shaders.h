@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "gpu/state.h"
+#include "gpu/point_raster.h"
 
 // HLSL for the title's shaders and for its fixed function state, per the XDK's definitions of both
 namespace gpu {
@@ -32,7 +33,13 @@ struct PixelKey {
     uint32_t flat = 0, two_sided = 0;
     uint32_t proj = 0;       // fixed function: bit per stage sampled at coordinates divided by w
     uint32_t quad = 0;       // a screen quad: QuadHlsl
+    uint32_t fade_overlay = 0;  // title opts in to feathered translucent overlay coverage
+    uint32_t smoothing = 0;  // which fragment coverage tests are required
     bool operator==(const PixelKey& o) const;
+};
+
+enum : uint32_t {
+    kCoverageMask = 1, kCoverageAlpha = 2, kCoverageOpaque = 4, kCoverageSquare = 8,
 };
 
 uint64_t Hash(const void* p, size_t n, uint64_t h = 1469598103934665603ull);
@@ -41,16 +48,18 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]);
 
 // vertex program microcode to HLSL, regs is the bit mask of v registers the draw supplies
 // decode: VertexDecode per register, 4 bits each, for elements the input assembler hands over raw
-std::string VertexProgramHlsl(const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode = 0);
+std::string VertexProgramHlsl(const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode = 0,
+                              PointShader point = PointShader::None);
 // fixed function vertex state a shader is built for
 struct FixedKey {
-    uint32_t light = 0;    // bit 0 lighting, 1 specular, 2 local viewer, 3 normalize, then D3DMCS 2 bits each from bit 8:
+    uint32_t light = 0;    // bit 0 lighting, 1 specular, 2 local viewer, 3 normalize, 4 range fog, D3DMCS from bit 8:
                            // diffuse, specular, ambient, emissive (material when the vertex lacks that colour)
     uint32_t types = 0;    // D3DLIGHTTYPE per light, 2 bits each, 0 off
     uint32_t tex[4] = {};  // per stage: coordinate set, texgen at bit 4, D3DTTFF count at bit 8, projected bit 11, set size at bit 12
 };
 FixedKey MakeFixedKey(const State& s);
-std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode = 0, const FixedKey& f = {});
+std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode = 0, const FixedKey& f = {},
+                            PointShader point = PointShader::None);
 std::string PixelHlsl(const PixelKey& k);
 // a screen quad's vertex or pixel shader: texture coordinates as the quad was drawn, before its far edges were pulled out
 std::string QuadHlsl(std::string s);
@@ -68,6 +77,7 @@ struct ShaderHooks {
     virtual std::string Cube(const TexInfo&, int, const std::string&) const { return {}; }
     // after stage i's fetch
     virtual std::string Fetched(const TexInfo&, int) const { return {}; }
+    virtual bool FadeOverlay(const State&, const PixelKey&) const { return false; }
     // outc to the target, after the alpha test
     virtual std::string Output() const;
 };
@@ -95,5 +105,7 @@ struct DrawConstants {
     float amb[4];        // D3DRS_AMBIENT
     float lt[8][7][4];   // per light: diffuse, specular, ambient, position range, direction falloff, attenuation, cos theta/2 phi/2
     float uvrect[4][4];  // per stage: the draw's texcoord rect inset by half a texel (min xy, max xy), all zero when unused
+    float point[4];      // register size and programmable size selection, declared for point shaders only
+    float coverage[4];   // inverse sample grid scale xy, guest horizontal origin, raw mask bits
 };
 }  // namespace gpu

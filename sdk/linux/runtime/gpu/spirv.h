@@ -22,13 +22,10 @@ bool CompileHlslToSpirv(const std::string& hlsl, const char* entry, bool fragmen
 // attempt and the next run recompile from HLSL instead of reusing the bad entry.
 void DiscardCachedSpirv(const std::string& hlsl, const char* entry, bool fragment);
 
-// Where compiled SPIR-V (and, by the backend, its pipeline cache) is kept between runs: the
-// shadercache folder beside the exe. device_key names the adapter and driver the cache belongs
-// to, so a cache never crosses adapters; it becomes a folder name under dir.
+// Select the on-disk SPIR-V namespace below dir, by device/driver and compiler version.
 void SetSpirvCacheDir(std::filesystem::path dir, std::string device_key);
 
-// "dxc", "glslang", or "none": the compiler the last CompileHlslToSpirv call used (the one the
-// first call picked, after that). For the backend's init log line.
+// The last compiler that generated SPIR-V in this process, or "none" before the first compile.
 const char* SpirvCompilerName();
 
 }  // namespace gpu

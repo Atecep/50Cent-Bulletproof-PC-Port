@@ -12,6 +12,7 @@
 #if !defined(_WIN32) || defined(XBE_VK_TARGET)
 
 #include "gpu/spirv.h"
+#include "gpu/graphics_cache.h"
 
 #include <cstring>
 #include <fstream>
@@ -37,6 +38,7 @@
 #if defined(XBE_HAVE_DXC) && (__has_include(<dxc/dxcapi.h>) || __has_include(<dxcapi.h>))
 #define XBE_SPIRV_DXC 1
 #if defined(_WIN32)
+#include <objbase.h>
 #include <unknwn.h>
 #if __has_include(<dxcapi.h>)
 #include <dxcapi.h>
@@ -68,13 +70,13 @@ namespace {
 std::mutex g_lock;
 std::unordered_map<uint64_t, std::vector<uint32_t>> g_cache;
 std::filesystem::path g_dir;
-std::string g_compiler = "none";
+const char* g_compiler = "none";
 
 uint64_t CacheKey(const std::string& hlsl, const char* entry, bool fragment) {
     uint64_t key = Hash(entry, std::strlen(entry), fragment ? 0x7073ull : 0x7673ull);
     // Old glslang cache entries predate mapIO and contain overlapping b/t/s
     // bindings. Source hashes alone cannot distinguish that incompatible ABI.
-    constexpr char abi[] = "descriptor-shifts-v3-core-spirv";
+    constexpr char abi[] = "descriptor-shifts-v4-vulkan1.2";
     key = Hash(abi, sizeof(abi) - 1, key);
     return Hash(hlsl.data(), hlsl.size(), key);
 }
@@ -95,7 +97,7 @@ bool ValidSpirv(const std::vector<uint32_t>& words) {
     if (words.size() < 5 || words.size() > kMaxWords) return false;
     if (words[0] != 0x07230203u) return false;  // magic
     uint32_t version = words[1];
-    if (((version >> 16) & 0xffu) != 1u || ((version >> 8) & 0xffu) > 6u) return false;
+    if (((version >> 16) & 0xffu) != 1u || ((version >> 8) & 0xffu) > 5u) return false;  // Vulkan 1.2
     uint32_t bound = words[3];
     if (bound == 0 || bound > 0x400000u) return false;
     if (words[4] != 0) return false;  // schema is reserved and must be 0
@@ -117,31 +119,6 @@ bool ReadWords(const std::filesystem::path& path, std::vector<uint32_t>& words) 
     f.seekg(0);
     f.read(reinterpret_cast<char*>(words.data()), bytes);
     return f.good() && ValidSpirv(words);  // D4
-}
-
-void WriteWords(const std::filesystem::path& path, const std::vector<uint32_t>& words) {
-    // D4: write to a per-process temporary in the same directory, check the write,
-    // then rename over the target: a crash/kill/disk-full mid-write leaves the old
-    // entry (or nothing), never a truncated file at the cache name.
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::filesystem::path tmp = path;
-#if defined(_WIN32)
-    tmp += ".tmp." + std::to_string(static_cast<long long>(GetCurrentProcessId()));
-#else
-    tmp += ".tmp." + std::to_string(static_cast<long long>(getpid()));
-#endif
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return;
-        f.write(reinterpret_cast<const char*>(words.data()), std::streamsize(words.size() * 4));
-        f.flush();
-        if (!f.good()) { std::filesystem::remove(tmp, ec); return; }
-        f.close();
-        if (f.fail()) { std::filesystem::remove(tmp, ec); return; }
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) std::filesystem::remove(tmp, ec);
 }
 
 #ifdef XBE_SPIRV_DXC
@@ -167,6 +144,31 @@ DxcCreateInstanceFn DxcEntry() {
 #endif
     }();
     return fn;
+}
+
+std::string DxcCacheVersion() {
+    const auto create = DxcEntry();
+    if (!create) return "no-dxc";
+    std::string version = "dxc";
+    IDxcVersionInfo* info = nullptr;
+    if (SUCCEEDED(create(CLSID_DxcCompiler, IID_PPV_ARGS(&info)))) {
+        uint32_t major = 0, minor = 0, flags = 0;
+        info->GetVersion(&major, &minor);
+        info->GetFlags(&flags);
+        version += "-" + std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(flags);
+        IDxcVersionInfo2* build = nullptr;
+        if (SUCCEEDED(info->QueryInterface(IID_PPV_ARGS(&build)))) {
+            uint32_t count = 0;
+            char* hash = nullptr;
+            if (SUCCEEDED(build->GetCommitInfo(&count, &hash)) && hash) {
+                version += "-" + std::to_string(count) + "-" + hash;
+                CoTaskMemFree(hash);
+            }
+            build->Release();
+        }
+        info->Release();
+    }
+    return version;
 }
 
 std::wstring Wide(const char* s) {
@@ -273,9 +275,13 @@ bool CompileGlslang(const std::string& hlsl, const char* entry, bool fragment, s
     options.optimizeSize = false;
     options.disassemble = false;
     options.validate = true;
-    glslang::GlslangToSpv(*program.getIntermediate(stage), words, nullptr, &options);
+    // GlslangToSpv can append to the caller's vector. Recompiling after a
+    // rejected cache read must start empty, and validation needs a logger.
+    words.clear();
+    spv::SpvBuildLogger logger;
+    glslang::GlslangToSpv(*program.getIntermediate(stage), words, &logger, &options);
     if (!ValidSpirv(words)) {  // D4
-        if (error) *error = "glslang: no valid SPIR-V produced";
+        if (error) *error = "glslang: no valid SPIR-V produced\n" + logger.getAllMessages();
         return false;
     }
     g_compiler = "glslang";
@@ -285,56 +291,92 @@ bool CompileGlslang(const std::string& hlsl, const char* entry, bool fragment, s
 
 }  // namespace
 
+bool WriteGraphicsCache(const std::filesystem::path& path, std::span<const uint8_t> bytes) {
+    // D4: write to a per-process temporary in the same directory, check the write,
+    // then rename over the target: a crash/kill/disk-full mid-write leaves the old
+    // entry (or nothing), never a truncated file at the cache name.
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::filesystem::path tmp = path;
+#if defined(_WIN32)
+    tmp += ".tmp." + std::to_string(static_cast<long long>(GetCurrentProcessId()));
+#else
+    tmp += ".tmp." + std::to_string(static_cast<long long>(getpid()));
+#endif
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        f.flush();
+        if (!f.good()) { std::filesystem::remove(tmp, ec); return false; }
+        f.close();
+        if (f.fail()) { std::filesystem::remove(tmp, ec); return false; }
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (!ec) return true;
+    std::filesystem::remove(tmp, ec);
+    return false;
+}
+
+static const std::string& CompilerCacheVersion() {
+    static const std::string version = [] {
+        std::string identity;
+#ifdef XBE_SPIRV_DXC
+        identity = DxcCacheVersion();
+#else
+        identity = "no-dxc";
+#endif
+#ifdef XBE_SPIRV_GLSLANG
+        const auto glslangVersion = glslang::GetVersion();
+        identity += "-glslang-" + std::to_string(glslangVersion.major) + "." +
+            std::to_string(glslangVersion.minor) + "." + std::to_string(glslangVersion.patch);
+#endif
+        return identity;
+    }();
+    return version;
+}
+
 void SetSpirvCacheDir(std::filesystem::path dir, std::string device_key) {
     std::lock_guard lock(g_lock);
+    const auto compiler = CompilerCacheVersion();
+    const size_t split = device_key.size();
+    device_key += compiler;
     // a folder name, nothing else: keep the characters a path is happy with
     for (char& c : device_key)
         if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_'))
             c = '_';
-    g_dir = dir / device_key;
+    auto next = dir / device_key.substr(0, split) / device_key.substr(split);
+    if (next != g_dir) {
+        g_cache.clear();
+        g_dir = std::move(next);
+    }
 }
 
 void DiscardCachedSpirv(const std::string& hlsl, const char* entry, bool fragment) {
     // D4: drop both the in-memory words and the on-disk entry, so the next attempt
     // (and the next run) recompiles from HLSL instead of reusing a blob that
     // vkCreateShaderModule rejected.
-    uint64_t key = CacheKey(hlsl, entry, fragment);
-    std::filesystem::path file;
-    {
-        std::lock_guard lock(g_lock);
-        g_cache.erase(key);
-        if (!g_dir.empty()) file = CacheFile(key, fragment);
-    }
-    if (!file.empty()) {
+    std::lock_guard lock(g_lock);
+    const uint64_t key = CacheKey(hlsl, entry, fragment);
+    g_cache.erase(key);
+    if (!g_dir.empty()) {
         std::error_code ec;
-        std::filesystem::remove(file, ec);
+        std::filesystem::remove(CacheFile(key, fragment), ec);
     }
 }
 
 bool CompileHlslToSpirv(const std::string& hlsl, const char* entry, bool fragment, std::vector<uint32_t>& words,
                         std::string* error) {
-    uint64_t key = CacheKey(hlsl, entry, fragment);
-    {
-        std::lock_guard lock(g_lock);
-        auto it = g_cache.find(key);
-        if (it != g_cache.end()) {
-            words = it->second;
-            return !words.empty();
-        }
+    std::lock_guard lock(g_lock);
+    const uint64_t key = CacheKey(hlsl, entry, fragment);
+    if (auto it = g_cache.find(key); it != g_cache.end()) {
+        words = it->second;
+        return !words.empty();
     }
-    std::filesystem::path file;
-    {
-        std::lock_guard lock(g_lock);
-        if (!g_dir.empty()) file = CacheFile(key, fragment);
-    }
+    const auto file = g_dir.empty() ? std::filesystem::path{} : CacheFile(key, fragment);
     if (!file.empty() && ReadWords(file, words)) {
-        std::lock_guard lock(g_lock);
         g_cache[key] = words;
         return true;
-    }
-    if (!file.empty()) {  // D4: an entry that failed validation is discarded, not left for the next run
-        std::error_code ec;
-        std::filesystem::remove(file, ec);
     }
     std::string dxc_error, glslang_error;
     bool ok = false;
@@ -347,21 +389,17 @@ bool CompileHlslToSpirv(const std::string& hlsl, const char* entry, bool fragmen
     if (!ok) {
         if (error) *error = (dxc_error.empty() ? "" : dxc_error + "\n") + glslang_error;
         // cached as a failure, like d3d12.cpp's Compile: a bad shader is not recompiled every draw
-        std::lock_guard lock(g_lock);
         g_cache[key] = {};
         return false;
     }
-    {
-        std::lock_guard lock(g_lock);
-        g_cache[key] = words;
-    }
-    if (!file.empty()) WriteWords(file, words);
+    g_cache[key] = words;
+    if (!file.empty()) WriteGraphicsCache(file, {reinterpret_cast<const uint8_t*>(words.data()), words.size() * 4});
     return true;
 }
 
 const char* SpirvCompilerName() {
     std::lock_guard lock(g_lock);
-    return g_compiler.c_str();
+    return g_compiler;
 }
 
 }  // namespace gpu

@@ -84,6 +84,9 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_CDevice_Size
 #define XDK_CDevice_Size 0xFFFFFFFFu
 #endif
+#ifndef XDK_CDevice_RefCount
+#define XDK_CDevice_RefCount 0xFFFFFFFFu
+#endif
 #ifndef XDK_CDevice_Flags
 #define XDK_CDevice_Flags 0xFFFFFFFFu
 #endif

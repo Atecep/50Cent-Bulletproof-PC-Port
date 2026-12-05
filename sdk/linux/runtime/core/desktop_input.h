@@ -30,7 +30,8 @@ struct WeaponWheelStep {
 };
 WeaponWheelStep PeekWeaponWheelStep();
 void CompleteWeaponWheelStep(uint64_t id);
-void PreferController();
+void UpdateControllerActivity(bool active, bool rightStickActive);
+inline void PreferController() { UpdateControllerActivity(true, false); }
 bool DesktopUsesKeyboardPrompts();
 bool DesktopMenuShift();
 bool IsMouseActive();

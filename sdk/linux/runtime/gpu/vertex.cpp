@@ -214,6 +214,11 @@ struct IndexBounds {
 
 // the declaration's register layout, or the one an FVF handle stands for, built into fvf_layout
 const VertexShader* PickLayout(const State& s, VertexShader& fvf_layout) {
+    if (std::any_of(s.streams.begin(), s.streams.end(), [](const auto& stream) { return stream.data != 0; })) {
+        for (size_t i = 0; i < s.streams.size(); ++i)
+            if (s.streams[i].data) fvf_layout.inputs[i] = {int(i), 0, s.streams[i].type};
+        return &fvf_layout;
+    }
     if (!(s.vs_handle & 1)) {
         FvfInputs(s.vs_handle, fvf_layout);
         return &fvf_layout;
@@ -253,7 +258,7 @@ int CollectRegs(const State& s, const VertexShader& layout, int* regs, Assembled
         const auto& in = layout.inputs[size_t(r)];
         if (in.stream < 0 || !in.type || in.type == kTypeNone) continue;
         const auto& st = s.streams[size_t(in.stream)];
-        if (!st.vb) continue;
+        if (!st.vb && !st.data) continue;
         regs[nregs++] = r;
         out.regs |= uint16_t(1u << r);
     }
@@ -299,7 +304,7 @@ int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader:
     using namespace kernel;
     const auto& st = s.streams[size_t(in.stream)];
     uint32_t stride = StrideOf(s, layout, in);
-    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(st.vb + kResData))));
+    const uint8_t* data = static_cast<const uint8_t*>(HostPtr((st.data ? st.data : mem::VirtualFromPhysical(R32(st.vb + kResData)))));
     int slot = int(out.buffer_count);
     if (dense) {
         out.buffers[out.buffer_count++] = {data + size_t(d.first_vertex) * stride, d.span * stride, stride};
@@ -353,7 +358,9 @@ constexpr uint64_t kDenseSpanPerVertex = 4;
 constexpr uint64_t kDenseSpanSlack = 1024;
 
 bool AssembleRaw(const State& s, const Inputs& inputs, const DrawRange& d, Assembled& out) {
-    bool dense = uint64_t(d.span) <= uint64_t(d.count) * kDenseSpanPerVertex + kDenseSpanSlack;
+    // Expanded points take one instance per guest vertex in draw order.
+    bool dense = !(d.prim == 1 && d.ip) &&
+                 uint64_t(d.span) <= uint64_t(d.count) * kDenseSpanPerVertex + kDenseSpanSlack;
     int slot[16];
     std::fill(std::begin(slot), std::end(slot), -1);
     for (int k = 0; k < inputs.nregs; k++) {
@@ -383,14 +390,14 @@ bool AssembleConverted(const State& s, const Inputs& inputs, const DrawRange& d,
     int nregs = inputs.nregs;
     std::vector<uint32_t> seq(d.count);
     for (uint32_t i = 0; i < d.count; i++) seq[i] = DrawVertex(s, d, i);
-    bool ranged = uint64_t(d.span) <= uint64_t(d.count) * kRangedSpanPerVertex + kRangedSpanSlack;
+    bool ranged = d.prim != 1 && uint64_t(d.span) <= uint64_t(d.count) * kRangedSpanPerVertex + kRangedSpanSlack;
     uint32_t n = ranged ? d.span : d.count;
     out.vertex_count = n;
     out.vertices.resize(size_t(n) * nregs * 4);
     for (int k = 0; k < nregs; k++) {
         const auto& in = inputs.layout.inputs[size_t(inputs.regs[k])];
         const auto& st = s.streams[size_t(in.stream)];
-        uint32_t data = mem::VirtualFromPhysical(R32(st.vb + kResData));
+        uint32_t data = (st.data ? st.data : mem::VirtualFromPhysical(R32(st.vb + kResData)));
         uint32_t stride = StrideOf(s, inputs.layout, in);
         const uint8_t* src = static_cast<const uint8_t*>(HostPtr(data + in.offset));
         for (uint32_t v = 0; v < n; v++) {
@@ -402,6 +409,7 @@ bool AssembleConverted(const State& s, const Inputs& inputs, const DrawRange& d,
     out.buffer_count = 1;
     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(out.vertices.data());
     out.buffers[0] = {bytes, uint32_t(out.vertices.size() * 4), uint32_t(nregs * 16)};
+    if (d.prim == 1) return DrawNative(d, false, out);
     auto local = [&](uint32_t i) { return ranged ? seq[i] - d.first_vertex : i; };
     ListIndices(d.prim, d.count, local, out.indices, out.topology);
     return UseIndexList(out);

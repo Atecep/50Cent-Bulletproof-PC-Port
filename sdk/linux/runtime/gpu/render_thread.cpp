@@ -49,7 +49,7 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Sharpen, Present, Sync, RecordLate, Flush, Gamma };
+enum class Op : uint8_t { State, Draw, Clear, Copy, Sharpen, Present, Sync, RecordLate, Flush, Gamma, ClearVisibility, ReportVisibility };
 
 struct Cmd {
     Op op;
@@ -67,6 +67,7 @@ struct Batch {
     std::vector<uint8_t> bytes;
     std::vector<std::shared_ptr<VertexShader>> vs;
     std::vector<std::shared_ptr<PixelShader>> ps;
+    std::vector<VisibilityResult> reports;
 };
 
 // the plain data in State, around its shader pointers and the resource headers (sent as copies); of the transforms only
@@ -267,6 +268,15 @@ public:
     void Flush() override {
         cur_->cmds.push_back(Cmd{Op::Flush});
         Wait(Submit(), WaitFor::Flush, "flush");
+    }
+
+    void ClearVisibility() override { cur_->cmds.push_back(Cmd{Op::ClearVisibility}); }
+    void ReportVisibility(VisibilityResult result) override {
+        Cmd cmd{Op::ReportVisibility};
+        cmd.a = uint32_t(cur_->reports.size());
+        cur_->reports.push_back(std::move(result));
+        cur_->cmds.push_back(cmd);
+        Submit();  // A guest may poll the report before its next draw or Present.
     }
 
     void SetGamma(const uint8_t* ramp) override {
@@ -494,19 +504,29 @@ private:
             Batch* b;
             {
                 std::unique_lock lock(m_);
-                cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+                if (inner_->VisibilityInFlight())
+                    cv_.wait_for(lock, std::chrono::milliseconds(1), [&] { return stop_ || !queue_.empty(); });
+                else
+                    cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+                if (queue_.empty() && !stop_) {
+                    lock.unlock();
+                    inner_->PollVisibility();
+                    continue;
+                }
                 if (queue_.empty()) break;
                 b = queue_.front();
                 queue_.pop_front();
             }
             video_trace::RenderEvent("batch_begin", b->id);
             for (const Cmd& c : b->cmds) Execute(*b, c);
+            if (inner_->VisibilityInFlight()) inner_->PollVisibility();
             video_trace::RenderEvent("batch_end", b->id);
             uint64_t id = b->id;
             b->cmds.clear();
             b->bytes.clear();
             b->vs.clear();
             b->ps.clear();
+            b->reports.clear();
             {
                 std::lock_guard lock(m_);
                 free_.push_back(b);
@@ -543,6 +563,8 @@ private:
             case Op::RecordLate: inner_->RecordLate(c.a); break;
             case Op::Flush: inner_->Flush(); break;
             case Op::Gamma: inner_->SetGamma(data); break;
+            case Op::ClearVisibility: inner_->ClearVisibility(); break;
+            case Op::ReportVisibility: inner_->ReportVisibility(std::move(b.reports[c.a])); break;
         }
     }
 
