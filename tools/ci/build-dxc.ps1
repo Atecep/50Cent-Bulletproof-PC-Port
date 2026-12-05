@@ -62,7 +62,7 @@ namespace app { const GameInfo kGame{}; }
 clang++.exe --target=x86_64-pc-windows-msvc -std=c++20 -fuse-ld=lld `
     -DUNICODE -D_UNICODE -DXBE_VK_TARGET=1 -DXBE_HAVE_DXC=1 -I $runtime -I "$stage/include" `
     "$root/tests/spirv_bindings.cpp" "$runtime/gpu/spirv.cpp" "$runtime/gpu/shaders.cpp" `
-    "$runtime/app/userdata.cpp" $fixture -o "$stage/bin/spirv_bindings_test.exe"
+    "$runtime/app/userdata.cpp" $fixture -lole32 -o "$stage/bin/spirv_bindings_test.exe"
 & "$stage/bin/spirv_bindings_test.exe" "$Work/dxc-shader-test-cache"
 
 $digest = (Get-FileHash -Algorithm SHA256 "$stage/bin/dxcompiler.dll").Hash.ToLowerInvariant()
