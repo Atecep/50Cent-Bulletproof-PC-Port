@@ -34,6 +34,7 @@ void UpdateControllerActivity(bool active, bool rightStickActive);
 inline void PreferController() { UpdateControllerActivity(true, false); }
 bool DesktopUsesKeyboardPrompts();
 bool DesktopMenuShift();
+bool TakeDesktopMenuEscapeForResume();
 bool IsMouseActive();
 bool ConsumeMouseDelta(float& dx, float& dy);
 float GetMouseSensitivityFactor();

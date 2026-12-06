@@ -11,7 +11,7 @@ extern bool invertMouseY;
 #endif
 
 void GraphicsMenu_RenderUi(double fps);
-void GraphicsMenu_ProcessPad(int port, input::Pad& pad);
+void GraphicsMenu_ProcessPad(int port, input::Pad& pad, input::ControllerCancel cancel);
 void InputSystem_Load(const void* table);
 void InputSystem_Save(void* table);
 extern bool s_invert_y;

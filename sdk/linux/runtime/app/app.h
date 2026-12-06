@@ -10,6 +10,7 @@
 
 namespace input {
 struct Pad;
+enum class ControllerCancel;
 }
 
 // the host side: window, settings
@@ -172,7 +173,7 @@ struct GameInfo {
     std::vector<ButtonPrompt> (*take_button_prompts)();
     void (*draw_button_prompts)(std::span<const ButtonPrompt>);
     void (*ui)(double fps);        // each frame inside the ImGui frame, UiLock held
-    void (*pad)(int port, input::Pad& pad);  // a polled pad before the game gets it
+    void (*pad)(int port, input::Pad& pad, input::ControllerCancel cancel);
     void (*rumble)(int port, uint16_t& left, uint16_t& right);
     // The rows of the console's frame that hold picture. A TV overscanned the 480-line signal, so a
     // title could draw a shorter picture inside the frame and no console ever showed the dead rows;

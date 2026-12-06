@@ -314,6 +314,25 @@ bool SubmenuTransition(X86Context& ctx, uint8_t* base) {
            handle(pcPort, GraphicsMenu_PcPortDescriptor(), GraphicsMenu_SetPcPortDescriptor, pcDesc, pcCtrl);
 }
 
+bool ResumePauseMenu(X86Context& ctx) {
+    const auto controller = native_menu::Controller(Read);
+    const auto widget = FindWidget(ctx, controller, 0); // Continue
+    const auto vtable = widget ? R32(widget) : 0;
+    const auto dispatch = vtable ? R32(vtable + 8) : 0;
+    if (!dispatch) return false;
+
+    // Invoke the same widget action as native menu dispatch (49D6E), with
+    // only its confirm bit. No synthetic A reaches the guest controller.
+    const auto saved = ctx;
+    ctx.esp -= 4;
+    const auto event = ctx.esp;
+    kernel::W32(event, 0x10);
+    ctx.ecx = widget;
+    kernel::CallGuest(ctx, dispatch, {event});
+    ctx = saved;
+    return true;
+}
+
 }
 
 X86_FUNC(sub_00049F00) {
@@ -321,7 +340,9 @@ X86_FUNC(sub_00049F00) {
         // Both title and pause PDA enter here before the native menu reads
         // cached button edges. The transition owns that update's input.
         const auto descriptor = native_menu::Descriptor(Read);
-        if (SubmenuTransition(ctx, base) ||
+        if ((GraphicsMenu_TakeResumeRequest() && native_menu::CanResumeWithCancel(descriptor, Read) &&
+             ResumePauseMenu(ctx)) ||
+            SubmenuTransition(ctx, base) ||
             (descriptor && (descriptor == GraphicsMenu_PcPortDescriptor() ||
                             descriptor == GraphicsMenu_KeyboardDescriptor()))) {
             ctx.esp += 4;

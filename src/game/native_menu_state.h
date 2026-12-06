@@ -53,7 +53,16 @@ public:
 
 namespace native_menu {
 inline constexpr uint32_t MainMenuDescriptor = 0x003335A0;
+inline constexpr uint32_t PauseMenuDescriptor = 0x00332628;
 inline constexpr int ExitGameRow = 3;
+
+template<class Read> bool CanResumeWithCancel(uint32_t descriptor, Read read) {
+    if (descriptor != PauseMenuDescriptor || read(0x00329A10) != 2) return false;
+    // The native dialog manager has a separate stack (30E40). A dialog
+    // can own input while the PDA stack still reports its root descriptor.
+    const auto dialogs = read(0x00323050);
+    return dialogs && read(dialogs + 0x30C) != 1 && !(read(0x003344F5) & 0xFF);
+}
 
 enum class ExitDialogAction { None, Move, Back, Quit };
 

@@ -22,8 +22,7 @@ std::string KeyboardLabel(Cue cue) {
         case Adjust: return "Left/Right";
         case X:
             if (cue.context == Context::PdaTextEntry || cue.context == Context::PdaMessages) return "R";
-            if (cue.context == Context::Menu) return input::DesktopBindingName(DesktopAction::Reload);
-            return {};
+            return input::DesktopBindingName(DesktopAction::Reload);
         case Y:
             return cue.context != Context::Menu ? "Left Shift" : "";
         default: return {};

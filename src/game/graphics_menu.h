@@ -12,7 +12,7 @@ extern bool s_invert_y;
 // Native Audio/Video pages and secondary graphics debug overlay
 void GraphicsMenu_Init();
 void GraphicsMenu_RenderUi(double fps);
-void GraphicsMenu_ProcessPad(int port, input::Pad& pad);
+void GraphicsMenu_ProcessPad(int port, input::Pad& pad, input::ControllerCancel cancel);
 bool GraphicsMenu_IsOpen();
 void GraphicsMenu_SetOpen(bool open);
 bool GraphicsMenu_GetInvertY();
@@ -45,6 +45,7 @@ bool PcPortMenu_NativeText(int role, bool is_value, std::string& text);
 // Native Options menu highlight row offset (accounts for Keyboard & Mouse and PC Port Settings)
 int OptionsMenu_HighlightOffset();
 int OptionsMenu_SelectedRow();
+bool GraphicsMenu_TakeResumeRequest();
 
 uint32_t GraphicsMenu_KeyboardDescriptor();
 void GraphicsMenu_SetKeyboardDescriptor(uint32_t desc);

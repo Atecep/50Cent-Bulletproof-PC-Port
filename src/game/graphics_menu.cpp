@@ -139,6 +139,7 @@ static std::chrono::steady_clock::time_point s_confirm_deadline;
 
 // Physical gamepad edge detection
 static input::Pad s_prev_pad = {};
+static bool s_resume_requested = false;
 static native_menu::ActionReleaseGuard s_action_release;
 static std::mutex s_sound_mutex;
 static std::vector<int> s_pending_sounds;
@@ -155,8 +156,7 @@ static GameMenuState s_prev_menu_state = GameMenuState::None;
 
 static GameMenuState GetCurrentMenuState() {
     if (!kernel::HostPtr(0)) return GameMenuState::None;
-    // Native pagerState (0x00329A10) is 1 (Pause PDA) or 2 (Title/Main PDA)
-    // only when a native PDA menu is genuinely active.
+    // Native pagerState is 1 while opening and 2 when the PDA is active.
     const uint32_t pager_state = kernel::R32(0x00329A10);
     if (pager_state != 1 && pager_state != 2) return GameMenuState::None;
     // Active descriptor belongs to the top controller on the MenuManager stack.
@@ -392,7 +392,7 @@ void GraphicsMenu_SetInvertY(bool invert) {
     }
 }
 
-void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
+void GraphicsMenu_ProcessPad(int port, input::Pad& pad, input::ControllerCancel cancel) {
     if (!pad.connected || port != 0) return;
 
     // Always process centralized input system (optional L3 shortcut) first
@@ -414,7 +414,30 @@ void GraphicsMenu_ProcessPad(int port, input::Pad& pad) {
         pad.buttons |= 0x0010;
     }
 
+    // Track the physical button even when desktop input wins this poll.
+    // A held cancel from a submenu must not become a new press at the root.
+    static bool cancel_held = false;
+    static bool cancel_consumed = false;
+    const bool controller_pressed = !cancel_held && cancel == input::ControllerCancel::Forwarded;
+    cancel_held = cancel != input::ControllerCancel::Released;
+    if (!cancel_held) cancel_consumed = false;
+    if (cancel_consumed && cancel == input::ControllerCancel::Forwarded) pad.analog[1] = 0;
+
     const auto physical_pad = pad;
+    bool keyboard_resume = false;
+    const bool can_resume = !s_confirming && !gameplay && native_menu::CanResumeWithCancel(active_desc, kernel::R32);
+#if defined(__linux__) || defined(XBE_VK_TARGET)
+    keyboard_resume = can_resume && input::TakeDesktopMenuEscapeForResume();
+#endif
+    if (can_resume && (controller_pressed || keyboard_resume)) {
+        cancel_consumed = cancel_held;
+        s_resume_requested = true;
+        // Continue owns this poll, including any simultaneous confirmation.
+        pad = {};
+        pad.connected = true;
+        s_prev_pad = physical_pad;
+        return;
+    }
     bool block_actions = s_action_release.Block(physical_pad.analog[0] > 128, physical_pad.analog[1] > 128);
 
     // Synchronize native Controls menu Camera Invert Y flag with settings.toml
@@ -1056,6 +1079,12 @@ int OptionsMenu_HighlightOffset() {
 
 int OptionsMenu_SelectedRow() {
     return s_options_nav_index;
+}
+
+bool GraphicsMenu_TakeResumeRequest() {
+    const bool requested = s_resume_requested;
+    s_resume_requested = false;
+    return requested;
 }
 
 bool PcPortMenu_NativeText(int role, bool is_value, std::string& text) {

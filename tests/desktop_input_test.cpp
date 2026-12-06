@@ -86,7 +86,7 @@ static void TestPromptBindings() {
     assert(KeyboardLabel({Context::Menu, Control::Start}) == "Enter");
     assert(KeyboardLabel({Context::Gameplay, Control::Start}) == "Esc");
     assert(KeyboardLabel({Context::Menu, Control::X}) == "R");
-    assert(KeyboardLabel({Context::PdaMusicList, Control::X}).empty());
+    assert(KeyboardLabel({Context::PdaMusicList, Control::X}) == "R");
     assert(KeyboardLabel({Context::PdaTextEntry, Control::X}) == "R");
     assert(KeyboardLabel({Context::PdaMessages, Control::X}) == "R");
     assert(KeyboardLabel({Context::PdaTextEntry, Control::Y}) == "Left Shift");
@@ -96,6 +96,7 @@ static void TestPromptBindings() {
     assert(input::AssignDesktopBinding(DesktopAction::Jump, -SDL_BUTTON_X1) == input::BindingResult::Applied);
     assert(KeyboardLabel({Context::Gameplay, Control::X}) == "K");
     assert(KeyboardLabel({Context::Menu, Control::X}) == "K");
+    assert(KeyboardLabel({Context::PdaMusicList, Control::X}) == "K");
     assert(KeyboardLabel({Context::Gameplay, Control::A}) == "Mouse X1");
     assert(KeyboardLabel({Context::Menu, Control::A}) == "Enter");
     assert(KeyboardLabel({Context::PdaTextEntry, Control::X}) == "R");
@@ -321,6 +322,23 @@ static void TestPromptDevice() {
     assert(input::DesktopMenuShift());
     input::DesktopPad();
     assert(!input::DesktopMenuShift());
+
+    Key(SDL_SCANCODE_BACKSPACE, true);
+    assert(input::DesktopPad().analog[1] == 255);
+    assert(!input::TakeDesktopMenuEscapeForResume());
+    Key(SDL_SCANCODE_BACKSPACE, false);
+
+    Key(SDL_SCANCODE_ESCAPE, true);
+    assert(input::DesktopPad().analog[1] == 255);
+    assert(input::TakeDesktopMenuEscapeForResume());
+    assert(!input::TakeDesktopMenuEscapeForResume());
+    input::SetMouseCapturedForTest(true);
+    assert(!(input::DesktopPad().buttons & 0x10));
+    Key(SDL_SCANCODE_ESCAPE, false);
+    Key(SDL_SCANCODE_ESCAPE, true);
+    assert(input::DesktopPad().buttons & 0x10);
+    Key(SDL_SCANCODE_ESCAPE, false);
+    input::SetMouseCapturedForTest(false);
 
     Key(SDL_SCANCODE_RSHIFT, true);
     Key(SDL_SCANCODE_RSHIFT, false);

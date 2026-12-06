@@ -11,6 +11,9 @@ struct Pad {
     int16_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 
+// Physical East button state before desktop/controller arbitration.
+enum class ControllerCancel { Released, Held, Forwarded };
+
 void Init();  // window thread, before boot
 void DeviceChanged(uint32_t id, bool added);  // window thread, SDL gamepad hotplug events
 // the controller on that port, then GameInfo::pad

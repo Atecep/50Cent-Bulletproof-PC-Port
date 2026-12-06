@@ -48,6 +48,16 @@ int main(){
  std::map<uint32_t,uint32_t> ram;
  std::map<uint32_t,uint8_t> bytes;
  auto read=[&](uint32_t a){return ram[a];};auto byte=[&](uint32_t a){return bytes[a];};
+ ram[0x323050]=0xA000;
+ ram[0x329A10]=2;
+ Check(native_menu::CanResumeWithCancel(native_menu::PauseMenuDescriptor, read), "Escape resumes from the active pause root");
+ Check(!native_menu::CanResumeWithCancel(native_menu::PdaMusicList, read), "Escape stays Back in PDA submenus");
+ ram[0xA30C]=1;
+ Check(!native_menu::CanResumeWithCancel(native_menu::PauseMenuDescriptor, read), "Native dialogs own Escape above the root");
+ ram[0xA30C]=0;
+ ram[0x3344F5]=1;
+ Check(!native_menu::CanResumeWithCancel(native_menu::PauseMenuDescriptor, read), "Native notices own Escape above the root");
+ ram[0x3344F5]=0;
  Check(!native_menu::Descriptor(read),"no menu before stack initialization");
  ram[0x32A170]=0x9000; // unrelated SceneManager pointer
  ram[0x32A17C]=2;ram[0x32A184]=0x1000;ram[0x1000]=0x2000;ram[0x1004]=0x3000;

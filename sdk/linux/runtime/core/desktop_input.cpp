@@ -45,6 +45,8 @@ bool keyboard = true;
 bool keyboardPrompts = true;
 bool rightStickHeld = false;
 bool menuShift = false;
+bool menuEscape = false;
+bool resumeEscapeHeld = false;
 bool captured = false;
 bool weaponSelector = false;
 bool inventoryHeld = false;
@@ -67,6 +69,7 @@ void UpdateInventoryHold(int binding, bool down, bool wasDown) {
 
 void ClearButtons() {
     menuShift = false;
+    menuEscape = resumeEscapeHeld = false;
     keys.fill(false);
     pressed.fill(false);
     mouseDown.fill(false);
@@ -101,6 +104,7 @@ void DesktopEvent(const SDL_Event& e) {
             break;
         }
         if (e.key.down && e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT)) break;
+        if (!e.key.down && e.key.scancode == SDL_SCANCODE_ESCAPE) resumeEscapeHeld = false;
         UpdateInventoryHold(e.key.scancode, e.key.down, keys[e.key.scancode]);
         if (e.key.down && !keys[e.key.scancode]) pressed[e.key.scancode] = true;
         keys[e.key.scancode] = e.key.down;
@@ -333,6 +337,7 @@ Pad DesktopPad() {
     Pad pad;
     pad.connected = true;
     menuShift = false;
+    menuEscape = false;
     if (!focused || !keyboard) return pad;
     const auto key = [](SDL_Scancode code) { return keys[code] || pressed[code]; };
     const auto bound = [&](DesktopAction action, bool pulse = true) {
@@ -354,7 +359,7 @@ Pad DesktopPad() {
         pad.analog[5] = bound(DesktopAction::Heal) ? 255 : 0;
         pad.analog[6] = bound(DesktopAction::Crouch) ? 255 : 0;
         pad.analog[7] = bound(DesktopAction::Fire) ? 255 : 0;
-        if (key(SDL_SCANCODE_ESCAPE)) pad.buttons = 0x10;
+        if (!resumeEscapeHeld && key(SDL_SCANCODE_ESCAPE)) pad.buttons = 0x10;
     } else {
         menuShift = key(SDL_SCANCODE_LSHIFT) || key(SDL_SCANCODE_RSHIFT);
         if (key(SDL_SCANCODE_UP) || key(SDL_SCANCODE_W)) pad.buttons |= 1;
@@ -364,7 +369,8 @@ Pad DesktopPad() {
         if (pressed[SDL_SCANCODE_RETURN] || pressed[SDL_SCANCODE_SPACE]) {
             pad.analog[0] = 255;
         }
-        if (pressed[SDL_SCANCODE_ESCAPE] || pressed[SDL_SCANCODE_BACKSPACE]) pad.analog[1] = 255;
+        menuEscape = pressed[SDL_SCANCODE_ESCAPE];
+        if (menuEscape || pressed[SDL_SCANCODE_BACKSPACE]) pad.analog[1] = 255;
         if (bound(DesktopAction::Reload) || key(SDL_SCANCODE_R) || key(SDL_SCANCODE_E)) pad.analog[2] = 255;
     }
     // The HUD selector suspends the camera that identifies desktop gameplay.
@@ -383,5 +389,13 @@ Pad DesktopPad() {
 bool DesktopMenuShift() {
     std::lock_guard guard(lock);
     return menuShift;
+}
+
+bool TakeDesktopMenuEscapeForResume() {
+    std::lock_guard guard(lock);
+    if (!menuEscape) return false;
+    menuEscape = false;
+    resumeEscapeHeld = keys[SDL_SCANCODE_ESCAPE];
+    return true;
 }
 }

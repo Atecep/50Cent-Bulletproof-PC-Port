@@ -108,6 +108,7 @@ Pad Poll(int port) {
             p.ry = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_RIGHTY));
         }
     }
+    auto cancel = p.analog[1] > 128 ? ControllerCancel::Forwarded : ControllerCancel::Released;
     if (port == 0) {
         const bool active = p.buttons || std::any_of(std::begin(p.analog), std::end(p.analog),
             [](uint8_t value) { return value > 24; }) ||
@@ -120,9 +121,12 @@ Pad Poll(int port) {
         const Pad desktop = DesktopPad();
         if (!p.connected || desktop.buttons || desktop.lx || desktop.ly ||
             std::any_of(std::begin(desktop.analog), std::end(desktop.analog),
-                        [](uint8_t value) { return value != 0; })) p = desktop;
+                        [](uint8_t value) { return value != 0; })) {
+            p = desktop;
+            if (cancel == ControllerCancel::Forwarded) cancel = ControllerCancel::Held;
+        }
     }
-    if (app::kGame.pad) app::kGame.pad(port, p);
+    if (app::kGame.pad) app::kGame.pad(port, p, cancel);
     return p;
 }
 
