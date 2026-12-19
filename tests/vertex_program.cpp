@@ -10,9 +10,77 @@ X86_EXTERN_FUNC(sub_0024DC70);
 static void Check(bool ok, const char* why) {
     if (!ok) { std::cerr << why << '\n'; std::exit(1); }
 }
+// Feed the production camera hooks a symmetric projection and deliberately
+// stale TV planes, as the guest does on each viewport rebuild.
+namespace app {
+float testWiden = 1;
+float AspectWiden() { return testWiden; }
+bool Widescreen() { return true; }
+Settings& Get() { static Settings settings; return settings; }
+}
+X86_EXTERN_FUNC(sub_001072C0);
+X86_EXTERN_FUNC(sub_001073D0);
+X86_EXTERN_FUNC(sub_000350B0);
+static constexpr uint32_t camera = 0x00334CF0;
+static float ReadCamera(uint32_t offset) {
+    return std::bit_cast<float>(kernel::R32(camera + offset));
+}
+static void RebuildCamera() {
+    const float focal = ReadCamera(0x258);
+    Check(std::abs(focal - 100.f / app::Get().fov_percent) < 1e-6f, "viewport focal matches gameplay");
+    kernel::W32(camera + 0x50, std::bit_cast<uint32_t>(focal / ReadCamera(0x250)));
+    for (auto offset : {0xf0, 0xf8, 0x100, 0x108}) kernel::W32(camera + offset, 0);
+}
+X86_FUNC(__imp__sub_001072C0) {
+    kernel::W32(camera + 0x250, kernel::R32(ctx.esp + 4));
+    RebuildCamera();
+}
+X86_FUNC(__imp__sub_001073D0) { RebuildCamera(); }
+static void CheckPlanes() {
+    Check(ReadCamera(0x258) == 1.f, "guest focal restored");
+    if (app::testWiden == 1.f) {
+        Check(ReadCamera(0xf0) == 0 && ReadCamera(0x100) == 0, "native TV planes preserved");
+        return;
+    }
+    const float edge = 1.f / ReadCamera(0x50);
+    for (auto offset : {0xf0, 0x100}) {
+        const float x = ReadCamera(offset), z = ReadCamera(offset + 8);
+        const float side = offset == 0xf0 ? -edge : edge;
+        Check(std::abs(x*x + z*z - 1.f) < 1e-6f, "normalized sphere plane");
+        Check(x*side*0.999f + z < 0 && x*side*1.001f + z > 0, "clip at projected edge");
+    }
+}
+X86_FUNC(__imp__sub_000350B0) {
+    for (auto caller : {0x001100B1, 0x001101ED}) {
+        kernel::W32(ctx.esp, caller);
+        sub_001073D0(ctx, base);
+        CheckPlanes();
+    }
+}
+static void CheckCamera(uint8_t* base) {
+    X86Context ctx{};
+    ctx.esp = 0x100;
+    ctx.ecx = camera;
+    kernel::W32(camera + 0x258, std::bit_cast<uint32_t>(1.f));
+    for (auto aspect : {16.f/9, 2560.f/1080, 3440.f/1440, 5120.f/2160}) {
+        app::testWiden = aspect / (16.f/9);
+        for (auto fov : {80, 100, 120}) {
+            app::Get().fov_percent = fov;
+            kernel::W32(ctx.esp, 0x869A1);
+            sub_001072C0(ctx, base);
+            CheckPlanes();
+            kernel::W32(ctx.esp, 0x86A01);
+            sub_000350B0(ctx, base);
+        }
+    }
+    app::testWiden = 1;
+    app::Get().fov_percent = 100;
+}
+
 int main() {
-    std::vector<uint8_t> ram(d3d::kDevice + XDK_CDevice_Size);
+    std::vector<uint8_t> ram(std::max<size_t>(camera + 0x300, d3d::kDevice + XDK_CDevice_Size));
     kernel::g_base = ram.data();
+    CheckCamera(ram.data());
     using namespace d3d;
     auto shader = std::make_shared<gpu::VertexShader>();
     shader->program = {0, 0, 0, 1};

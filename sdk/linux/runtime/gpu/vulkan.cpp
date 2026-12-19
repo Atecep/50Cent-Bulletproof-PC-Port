@@ -1617,7 +1617,11 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth) {
         app::kGame.native_offscreen_d16_extent == std::pair{t.gw, t.gh};
     const float targetScale = nativeShadow ? 1.0f : scale_;
     const auto scaled = [targetScale](uint32_t size) { return std::max(1.0, std::round(double(size * targetScale))); };
-    const double width = scaled(gw) * (t.linearSS ? (t.linearSS >> 4) & 15u : 1);
+    // Give the camera's wider frustum native pixel density while preserving
+    // guest viewport, sampling coordinates and offscreen shadow-map extents.
+    const double frameWidth = IsFrameTarget(t) && widen_ > 1.0f && hostAspect_ == 0.0f
+        ? std::round(scaled(t.gh) * widen_ * (16.0 / 9.0)) : scaled(gw);
+    const double width = frameWidth * (t.linearSS ? (t.linearSS >> 4) & 15u : 1);
     const double height = scaled(t.gh) * (t.linearSS ? t.linearSS & 15u : 1);
     if (!(width <= maxTargetExtent_.width && height <= maxTargetExtent_.height)) {
         LOG_FIRST(4, "vulkan: requested target %.0fx%.0f exceeds framebuffer/image limits %ux%u",

@@ -1,10 +1,22 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
 
 namespace sofdec {
+struct MovieScale { float x, y; };
+
+// Movies are framed for 4:3. Limit Fill to the 16:9 crop even on wider displays.
+constexpr MovieScale PresentationScale(float aspect, bool fill) {
+    constexpr float movie = 4.0f / 3.0f;
+    const float ratio = aspect / movie;
+    if (!fill) return {std::min(1.0f, 1.0f / ratio), std::min(1.0f, ratio)};
+    const float vertical = std::clamp(ratio, 1.0f, (16.0f / 9.0f) / movie);
+    return {vertical / ratio, vertical};
+}
+
 // Original 14E330: planar mode 3, macroblock-aligned planes, 32-byte strides.
 inline uint32_t PlanarBytes(uint32_t mode, uint32_t width, uint32_t height) {
     if (mode != 3 || !width || !height || width > 32752 || height > 32752) return 0;

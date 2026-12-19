@@ -46,18 +46,11 @@ X86_FUNC(sub_0011AB20) {
     const auto caller = R32(ctx.esp);
     if (caller == 0x1064D6 || caller == 0x10671C) {
         // Only the fullscreen player's movie quad, including its fade-out.
-        // The movies are framed for a 4:3 display. In Fill, raster clipping
-        // crops the overhanging rows while the movie's UVs stay intact.
-        constexpr float movieAspect = 4.0f / 3.0f;
-        const float outputRatio = app::PresentationAspect() / movieAspect;
         const bool fill = !s_force_original_fmv_aspect && app::Get().fmv_aspect == app::FmvAspect::Fill;
         const uint32_t width = R32(0x00349460);
         const uint32_t height = R32(0x00349464);
         if (width && height) {
-            const float scaleX = fill ? std::max(1.0f, 1.0f / outputRatio)
-                                      : std::min(1.0f, 1.0f / outputRatio);
-            const float scaleY = fill ? std::max(1.0f, outputRatio)
-                                      : std::min(1.0f, outputRatio);
+            const auto [scaleX, scaleY] = sofdec::PresentationScale(app::PresentationAspect(), fill);
             const auto drawWidth = int32_t(std::lround(width * scaleX));
             const auto drawHeight = int32_t(std::lround(height * scaleY));
             const uint32_t rect = ctx.esp + 8;

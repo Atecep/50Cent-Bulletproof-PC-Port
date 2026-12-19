@@ -19,7 +19,7 @@ An unofficial native PC port of the original Xbox game for Windows and Linux, po
 
 - **Vulkan renderer:** High-resolution rendering with adjustable 3D render scale (50–200%) and VSync.
 - **Up to 120 FPS:** Select between 30, 60, 90 and 120 FPS, with game timing adapted for higher frame rates.
-- **Up to 4K:** Eight resolution presets across widescreen (16:9) and classic (4:3) aspect ratios.
+- **Display modes** include ultrawide (21:9), widescreen (16:9) and classic (4:3).
 - **Widescreen support:** Hor+ widescreen rendering with corrected object visibility, proper 3D proportions, HUD scaling and positioning.
 - **Anisotropic filtering:** Adjustable texture filtering up to 16x.
 - **Anti-aliasing:** Optional SMAA 1x High for smoother edges.
@@ -71,12 +71,12 @@ Existing settings and key bindings are preserved when updating from previous ver
 
 ## Supported resolutions
 
-| Preset | Widescreen (16:9) | Classic (4:3) |
-| --- | ---: | ---: |
-| 720p | 1280 × 720 | 960 × 720 |
-| 1080p | 1920 × 1080 | 1440 × 1080 |
-| 1440p | 2560 × 1440 | 1920 × 1440 |
-| 2160p | 3840 × 2160 | 2880 × 2160 |
+| Preset | Widescreen (16:9) | Classic (4:3) | Ultrawide (21:9) |
+| --- | ---: | ---: | ---: |
+| 720p | 1280 × 720 | 960 × 720 | — |
+| 1080p | 1920 × 1080 | 1440 × 1080 | 2560 × 1080 |
+| 1440p | 2560 × 1440 | 1920 × 1440 | 3440 × 1440 |
+| 2160p | 3840 × 2160 | 2880 × 2160 | 5120 × 2160 |
 
 ## Download and installation
 

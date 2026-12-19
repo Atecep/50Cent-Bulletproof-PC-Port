@@ -42,7 +42,7 @@ static constexpr ResPreset kPresets[] = {
     {0, 0}, {1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160},
 };
 
-static const char* kAspectOptions[] = {"auto", "4:3", "16:9"};
+static const char* kAspectOptions[] = {"auto", "4:3", "16:9", "21:9"};
 static const char* kDisplayModeNames[] = {"Fullscreen", "Borderless", "Windowed"};
 
 struct FpsPreset {
@@ -194,7 +194,8 @@ void SyncPendingWithActive() {
     s_pending_preset = -1;
     for (int i = 0; i < int(std::size(kPresets)); i++) {
         if (kPresets[i].height == cur.height && (kPresets[i].width == cur.width ||
-            (cur.height && cur.width == cur.height * 4 / 3))) {
+            (cur.height && cur.width == cur.height * 4 / 3) ||
+            (cur.width && cur.width == app::UltrawideWidth(cur.height)))) {
             s_pending_preset = i;
             break;
         }
@@ -281,7 +282,10 @@ bool AdjustVideoSlot(int slot, int direction) {
         case 4: {  // Resolution
             int num = int(std::size(kPresets));
             if (s_pending_preset < 0) s_pending_preset = 0;
-            s_pending_preset = (s_pending_preset + direction + num) % num;
+            do {
+                s_pending_preset = (s_pending_preset + direction + num) % num;
+            } while (kPresets[s_pending_preset].height == 720 &&
+                     std::string_view(kAspectOptions[s_pending_aspect_idx]) == "21:9");
             SetPendingResolution({kPresets[s_pending_preset].width, kPresets[s_pending_preset].height});
             return true;
         }
@@ -303,6 +307,8 @@ bool AdjustVideoSlot(int slot, int direction) {
         case 8: {  // Aspect Ratio
             int num = int(std::size(kAspectOptions));
             s_pending_aspect_idx = (s_pending_aspect_idx + direction + num) % num;
+            if (s_pending_preset == 1 && std::string_view(kAspectOptions[s_pending_aspect_idx]) == "21:9")
+                ++s_pending_preset;  // First ultrawide preset is 1080p.
             if (s_pending_preset >= 0)
                 SetPendingResolution({kPresets[s_pending_preset].width, kPresets[s_pending_preset].height});
             return true;

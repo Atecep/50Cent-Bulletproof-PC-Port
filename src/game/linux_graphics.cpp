@@ -31,6 +31,24 @@ thread_local uint32_t s_weapon_selector_group = 0;
 thread_local uint32_t s_steal_hold_decoration = 0;
 constexpr uint32_t kMissionCamera = 0x00334CF0;
 
+// sub_00121D00 derives the left/right planes from the console TV aspect
+// (+0xDC). sub_00122020 then corrects projection m00 for the actual camera
+// width. Use that final coefficient so zoom and FOV are applied exactly once.
+void MatchGameplaySidePlanes(uint32_t camera) {
+    if (camera != kMissionCamera || app::AspectWiden() <= 1.0f) return;
+    const float m00 = std::bit_cast<float>(kernel::R32(camera + 0x50));
+    if (!(m00 > 0.0f) || !std::isfinite(m00)) return;
+
+    // Camera-space clip edges are +/-m00*x - z = 0. Sphere tests require
+    // unit normals. The guest already set y and the plane offset to zero.
+    const float invLength = 1.0f / std::sqrt(1.0f + m00 * m00);
+    const float x = m00 * invLength;
+    kernel::W32(camera + 0xF0, std::bit_cast<uint32_t>(-x));
+    kernel::W32(camera + 0xF8, std::bit_cast<uint32_t>(-invLength));
+    kernel::W32(camera + 0x100, std::bit_cast<uint32_t>(x));
+    kernel::W32(camera + 0x108, std::bit_cast<uint32_t>(-invLength));
+}
+
 void CallWithGameplayFocal(X86Context& ctx, uint8_t* base, void (*original)(X86Context&, uint8_t*)) {
     const uint32_t fovPercent = app::Get().fov_percent;
     constexpr uint32_t cameraInputLocked = 0x0032301C;
@@ -38,6 +56,7 @@ void CallWithGameplayFocal(X86Context& ctx, uint8_t* base, void (*original)(X86C
     const uint32_t camera = ctx.ecx;
     if (fovPercent == 100 || !camera || base[cameraInputLocked] || kernel::R32(cinematicMode)) {
         original(ctx, base);
+        MatchGameplaySidePlanes(camera);
         return;
     }
 
@@ -47,6 +66,7 @@ void CallWithGameplayFocal(X86Context& ctx, uint8_t* base, void (*original)(X86C
     kernel::W32(camera + cameraFocalOffset, std::bit_cast<uint32_t>(scaledFocal));
     original(ctx, base);
     kernel::W32(camera + cameraFocalOffset, originalFocalBits);
+    MatchGameplaySidePlanes(camera);
 }
 
 constexpr const char* kHiddenHudGroupNames[] = {
@@ -205,7 +225,7 @@ X86_FUNC(sub_00052D80) {
     // Preserve full-screen overlays without shrinking them.
     if (std::fabs(m00) >= 1.5f) return;
 
-    constexpr float kScaleX = 0.75f;  // 4:3 width inside 16:9 (3/4)
+    const float kScaleX = 0.75f / app::AspectWiden();
     const float tx = readF(0x30);
     // Keep all panels of the weapon selector anchored together on the right side
     // so its leftmost slot is never split away toward the center anchor.
@@ -249,7 +269,7 @@ X86_FUNC(sub_0007C5B0) {
 X86_FUNC(sub_001072C0) {
     // Gameplay widescreen pushes 0.45028f here (86990 -> call 1072C0 -> ret 869A1),
     // which narrows D3DXMatrixPerspectiveFovLH p00 by 8/9 in sub_00122020.
-    // Force 0.4f so both 3D world/characters and the reticule keep true Hor+ 16:9.
+    // Extend the corrected 16:9 half-width before projection and side-plane construction.
     constexpr uint32_t gameplayWidescreenHalfWidthCaller = 0x000869A1;
     if (kernel::R32(ctx.esp) != gameplayWidescreenHalfWidthCaller) {
         __imp__sub_001072C0(ctx, base);
@@ -257,7 +277,7 @@ X86_FUNC(sub_001072C0) {
     }
 
     if (app::Widescreen()) {
-        kernel::W32(ctx.esp + 4, 0x3ECCCCCDu);  // 0.4f
+        kernel::W32(ctx.esp + 4, std::bit_cast<uint32_t>(0.4f * app::AspectWiden()));
     }
 
     // Scale the renderer's focal/zoom factor (+0x258) inversely with fov_percent so
@@ -288,7 +308,7 @@ X86_FUNC(sub_0001F7A0) {
         return;
     }
 
-    const float previous = d3d::ExchangeDrawHorizontalScale(0.75f);
+    const float previous = d3d::ExchangeDrawHorizontalScale(0.75f / app::AspectWiden());
     __imp__sub_0001F7A0(ctx, base);
     d3d::ExchangeDrawHorizontalScale(previous);
 }
@@ -311,11 +331,17 @@ X86_FUNC(sub_0011AF60) {
         ((screen == legalScene || screen == loadingScene) && kernel::R32(queuedScreenCount) &&
          kernel::R32(firstQueuedScreen) == screen);
     const float aspect = app::PresentationAspect();
-    if (!nativeScreen || aspect <= 4.0f / 3.0f) {
+    // The front end queues a 16:9 composition (including its own PDA
+    // margins). The mission camera and its pause overlay have their own scaling.
+    constexpr uint32_t screenCompositeReturn = 0x000EFD63;
+    const bool frontEnd = screen != kMissionCamera && kernel::R32(ctx.esp) == screenCompositeReturn &&
+        kernel::R32(queuedScreenCount) && kernel::R32(firstQueuedScreen) == screen;
+    const float content = nativeScreen ? 4.0f / 3.0f : 16.0f / 9.0f;
+    if ((!nativeScreen && !frontEnd) || aspect <= content) {
         __imp__sub_0011AF60(ctx, base);
         return;
     }
-    const float previous = d3d::ExchangeDrawHorizontalScale((4.0f / 3.0f) / aspect);
+    const float previous = d3d::ExchangeDrawHorizontalScale(content / aspect);
     __imp__sub_0011AF60(ctx, base);
     d3d::ExchangeDrawHorizontalScale(previous);
 }

@@ -1,12 +1,22 @@
 #include "src/game/video_frame_snapshot.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cmath>
 #include <iostream>
 #include <vector>
 static void Check(bool ok, const char* why) {
     if (!ok) { std::cerr << why << '\n'; std::exit(1); }
 }
 int main() {
+    const auto wide = sofdec::PresentationScale(16.f / 9, true);
+    for (float aspect : {2560.f / 1080, 3440.f / 1440, 5120.f / 2160}) {
+        const auto fill = sofdec::PresentationScale(aspect, true);
+        const auto original = sofdec::PresentationScale(aspect, false);
+        Check(fill.y == wide.y && std::abs(fill.x * aspect - 16.f / 9) < 1e-6f,
+              "ultrawide Fill preserves the 16:9 crop");
+        Check(original.y == 1 && std::abs(original.x * aspect - 4.f / 3) < 1e-6f,
+              "Original and startup movies retain 4:3");
+    }
     using sofdec::PlanarBytes;
     Check(PlanarBytes(3, 640, 480) == 460800, "original 640x480 planes");
     Check(PlanarBytes(3, 33, 17) == 3072, "padded Y and chroma strides");

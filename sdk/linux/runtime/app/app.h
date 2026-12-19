@@ -28,9 +28,9 @@ struct Settings {
     uint32_t sharpening_percent = 0;
     bool smaa = false;               // SMAA 1x (preset High) on the 3D scene before sharpening
     uint32_t aniso = 0;              // 0 as the game asks
-    // the shape the frame is drawn and shown at: auto is the real output aspect, else 4:3, 16:9, 16:10, 21:9 or 32:9
+    // the shape the frame is drawn and shown at: auto is the real output aspect, else 4:3, 16:9, 16:10 or 21:9
     std::string aspect_ratio = "auto";
-    bool ultrawide = true;  // false: the frame stays 16:9 and every number below is exactly what it was
+    bool ultrawide = true;  // allow automatic ultrawide detection
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
     // HDR output (gpu/d3d12.cpp): off never, auto when the window's display is in HDR in Windows, on always
     std::string hdr = "off";
@@ -59,6 +59,15 @@ struct Mode {
 Mode Desktop();
 Mode Output();
 
+constexpr uint32_t UltrawideWidth(uint32_t height) {
+    switch (height) {
+        case 1080: return 2560;
+        case 1440: return 3440;
+        case 2160: return 5120;
+        default: return 0;
+    }
+}
+
 // Width of a standard resolution level for the selected picture shape.
 // Preserve custom sizes and the zero pair representing Auto.
 constexpr Mode ResolutionForAspect(Mode mode, std::string_view aspect) {
@@ -66,7 +75,9 @@ constexpr Mode ResolutionForAspect(Mode mode, std::string_view aspect) {
         case 720: case 1080: case 1440: case 2160: {
             const uint32_t wide = mode.height * 16 / 9;
             const uint32_t standard = mode.height * 4 / 3;
-            if (mode.width == wide || mode.width == standard) {
+            const auto ultra = UltrawideWidth(mode.height);
+            if (mode.width == wide || mode.width == standard || (ultra && mode.width == ultra)) {
+                if (aspect == "21:9") return ultra ? Mode{ultra, mode.height} : Mode{2560, 1080};
                 if (aspect == "4:3") mode.width = standard;
                 if (aspect == "16:9") mode.width = wide;
             }
@@ -78,9 +89,7 @@ constexpr Mode ResolutionForAspect(Mode mode, std::string_view aspect) {
 float RenderScale(uint32_t guest_height);
 // the output is 3:2 or wider: the console reports a widescreen TV and the frame is shown 16:9, else 4:3 as on a 4:3 TV
 bool Widescreen();
-// how much wider than 16:9 the frame is rendered, 1 to 4; exactly 1 when ultrawide is off, the output is not
-// widescreen, or the chosen aspect is no wider than 16:9. widening moves the viewport offset, never its scale,
-// so the extra width is extra world at the sides: Hor+ at an unchanged vertical field of view
+// Horizontal camera extent relative to the 16:9 frustum.
 float AspectWiden();
 // the aspect the frame is presented at: the widened 16:9 on a widescreen output, else 4:3
 float TargetAspect();

@@ -1,3 +1,4 @@
+#include "sdk/linux/runtime/app/app.h"
 #include "src/game/native_menu_state.h"
 #include <map>
 #include <string>
@@ -5,6 +6,16 @@
 #include <iostream>
 static void Check(bool yes,const char* why){if(!yes){std::cerr<<why<<'\n';std::exit(1);}}
 int main(){
+ for (auto mode : {app::Mode{2560,1080}, app::Mode{3440,1440}, app::Mode{5120,2160}}) {
+  const auto wide = app::ResolutionForAspect(mode, "16:9");
+  const auto classic = app::ResolutionForAspect(mode, "4:3");
+  Check(wide.width == mode.height * 16 / 9 && classic.width == mode.height * 4 / 3, "Switch from ultrawide");
+  Check(app::ResolutionForAspect(wide, "21:9").width == mode.width &&
+        app::ResolutionForAspect(classic, "21:9").width == mode.width, "Exact ultrawide preset");
+ }
+ Check(app::ResolutionForAspect({0,0}, "21:9").width == 0, "Keep Auto");
+ Check(app::ResolutionForAspect({1280,720}, "21:9").height == 1080, "First ultrawide level");
+ Check(app::ResolutionForAspect({1600,1080}, "21:9").width == 1600, "Keep custom size");
  const char* mainLabels[] = {"New Game", "Load Game", "Options", "Exit Game"};
  for (int row = 0; row < 4; ++row) {
   Check(std::string(native_menu::MainMenuLabel(row)) == mainLabels[row], "Main menu order");

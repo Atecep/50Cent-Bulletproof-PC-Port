@@ -34,7 +34,7 @@ struct NamedAspect {
     float aspect;
 };
 const NamedAspect kAspects[] = {{"auto", 0.0f},           {"4:3", 4.0f / 3.0f},   {"16:9", 16.0f / 9.0f},
-                                {"16:10", 16.0f / 10.0f}, {"21:9", 21.0f / 9.0f}, {"32:9", 32.0f / 9.0f}};
+                                {"16:10", 16.0f / 10.0f}, {"21:9", 64.0f / 27.0f}};
 
 const char* kHdrModes[] = {"off", "auto", "on"};  // HdrMode's order
 
@@ -215,31 +215,18 @@ Shape Shaped() {
         if ((!s.width || !s.height) && s.display_mode == DisplayMode::Windowed && drawable.width && drawable.height)
             m = {drawable.width, drawable.height};
         uint32_t chosen = pick >> 1;
-        float aspect = chosen ? kAspects[chosen].aspect
-                              : (m.height ? float(m.width) / float(m.height) : 16.0f / 9.0f);
-        bool w = false;
-        float f = 1.0f;
-        float tgt = 4.0f / 3.0f;
-        if (chosen == 1) {  // "4:3"
-            w = false;
-            f = 1.0f;
-            tgt = 4.0f / 3.0f;
-        } else if (chosen == 2) {  // "16:9"
-            w = true;
-            f = 1.0f;
-            tgt = 16.0f / 9.0f;
-        } else if (chosen > 2) {  // wider aspects (16:10, 21:9, 32:9)
-            w = true;
-            f = s.ultrawide ? std::clamp(aspect / (16.0f / 9.0f), 1.0f, 4.0f) : 1.0f;
-            tgt = f * (16.0f / 9.0f);
-        } else {  // "auto" (chosen == 0)
-            w = m.width * 2 >= m.height * 3;  // 3:2 or wider
-            f = w && s.ultrawide ? std::clamp(aspect / (16.0f / 9.0f), 1.0f, 4.0f) : 1.0f;
-            tgt = w ? f * (16.0f / 9.0f) : 4.0f / 3.0f;
-        }
-        wide = w;
-        widen = f;
-        target = tgt;
+        constexpr float wideAspect = 16.0f / 9.0f;
+        const float output = m.height ? float(m.width) / m.height : wideAspect;
+        const bool widescreen = chosen ? chosen != 1 : output >= 1.5f;
+        float aspect = chosen ? kAspects[chosen].aspect : (widescreen ? wideAspect : 4.0f / 3.0f);
+        // 21:9 is a family of modes. Use the actual pixel ratio, including
+        // 43:18 at 3440x1440. Keep wider desktop formats pillarboxed.
+        if (output >= 2.3f && output <= 2.4f &&
+            (s.aspect_ratio == "21:9" || (!chosen && s.ultrawide)))
+            aspect = output;
+        wide = widescreen;
+        widen = std::max(1.0f, aspect / wideAspect);
+        target = aspect;
     }
     return {wide, widen, target};
 }
@@ -252,15 +239,10 @@ float AspectWiden() { return Shaped().widen; }
 
 float TargetAspect() { return Shaped().target; }
 
-float PresentationAspect() {
-    if (const auto chosen = ChosenAspect()) return kAspects[chosen].aspect;
-    const float host = HostAspect();
-    if (host > 0.0f) return host;
-    return Widescreen() ? 16.0f / 9.0f : 4.0f / 3.0f;
-}
+float PresentationAspect() { return TargetAspect(); }
 
 float HostAspect() {
-    // Widening needs title-specific projection validation. Preserve the guest aspect.
+    // Bulletproof widens the camera directly. Keep guest screen coordinates intact.
     return 0.0f;
 }
 
