@@ -17,7 +17,8 @@ std::atomic_bool s_playstation_icons = false;
 #if defined(__linux__) || defined(XBE_VK_TARGET)
 constexpr const char* bindingNames[] = {"move_forward", "move_backward", "move_left",
                                       "move_right", "walk", "fire", "jump", "reload", "crouch",
-                                      "evade", "grab", "heal", "weapon_inventory"};
+                                      "evade", "grab", "heal", "weapon_inventory",
+                                      "previous_track", "next_track"};
 static_assert(std::size(bindingNames) == input::DesktopBindings{}.size());
 #endif
 }

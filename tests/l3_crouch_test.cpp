@@ -45,15 +45,26 @@ int main() {
            == input::BindingResult::Applied);
     assert(input::AssignDesktopBinding(input::DesktopAction::Inventory, -SDL_BUTTON_X2)
            == input::BindingResult::Applied);
+    constexpr auto previous = input::DesktopAction::PreviousTrack;
+    constexpr auto next = input::DesktopAction::NextTrack;
+    assert(input::AssignDesktopBinding(previous, SDL_SCANCODE_J) == input::BindingResult::Applied);
+    assert(input::AssignDesktopBinding(next, SDL_SCANCODE_K) == input::BindingResult::Applied);
     InputSystem_Save(&table);
+    assert(table["keyboard_bindings"]["previous_track"].value<int>() == SDL_SCANCODE_J);
+    assert(table["keyboard_bindings"]["next_track"].value<int>() == SDL_SCANCODE_K);
     input::ResetDesktopBindings();
     InputSystem_Load(&table);
     assert(input::GetDesktopBindings()[0] == SDL_SCANCODE_I);
     assert(input::GetDesktopBindings()[static_cast<unsigned>(input::DesktopAction::Inventory)] == -SDL_BUTTON_X2);
+    assert(input::GetDesktopBindings()[static_cast<unsigned>(previous)] == SDL_SCANCODE_J);
+    assert(input::GetDesktopBindings()[static_cast<unsigned>(next)] == SDL_SCANCODE_K);
     const toml::table legacyBindings{{"keyboard_bindings", toml::table{{"move_forward", SDL_SCANCODE_I}}}};
     InputSystem_Load(&legacyBindings);
     assert(input::GetDesktopBindings()[0] == SDL_SCANCODE_I);
     assert(input::GetDesktopBindings()[static_cast<unsigned>(input::DesktopAction::Inventory)] == SDL_SCANCODE_TAB);
+
+    assert(input::GetDesktopBindings()[static_cast<unsigned>(previous)] == SDL_SCANCODE_LEFT);
+    assert(input::GetDesktopBindings()[static_cast<unsigned>(next)] == SDL_SCANCODE_RIGHT);
 
     input::Pad physical{};
     physical.connected = true;

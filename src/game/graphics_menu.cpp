@@ -89,7 +89,8 @@ const char* s_binding_prompt = "Press a key...";
 constexpr const char* kBindingActions[] = {
     "Move Forward", "Move Backward", "Move Left", "Move Right", "Walk",
     "Fire", "Jump", "Reload / Action", "Crouch", "Evade / Dive",
-    "Grab / Hostage / Melee", "Heal / Painkiller", "Weapon Inventory"
+    "Grab / Hostage / Melee", "Heal / Painkiller", "Weapon Inventory",
+    "Previous Track", "Next Track"
 };
 constexpr int kFirstBindingPage = 3;
 constexpr int kBindingCount = static_cast<int>(input::DesktopAction::Count);

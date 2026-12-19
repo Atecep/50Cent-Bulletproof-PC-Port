@@ -10,7 +10,7 @@ movie::DesktopState CaptureMovieDesktopState();
 extern uint32_t mouseSensitivity;
 extern bool invertMouseY;
 
-enum class DesktopAction { Forward, Backward, Left, Right, Walk, Fire, Jump, Reload, Crouch, Evade, Grab, Heal, Inventory, Count };
+enum class DesktopAction { Forward, Backward, Left, Right, Walk, Fire, Jump, Reload, Crouch, Evade, Grab, Heal, Inventory, PreviousTrack, NextTrack, Count };
 using DesktopBindings = std::array<int, static_cast<unsigned>(DesktopAction::Count)>;
 enum class BindingResult { Applied, Reserved, InUse };
 DesktopBindings GetDesktopBindings();

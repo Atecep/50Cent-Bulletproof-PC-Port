@@ -22,20 +22,23 @@ std::array<bool, SDL_SCANCODE_COUNT> keys{};
 std::array<bool, SDL_SCANCODE_COUNT> pressed{};
 constexpr DesktopBindings defaults{SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A,
     SDL_SCANCODE_D, SDL_SCANCODE_LALT, -SDL_BUTTON_LEFT, SDL_SCANCODE_SPACE, SDL_SCANCODE_R,
-    SDL_SCANCODE_LCTRL, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_F, SDL_SCANCODE_Q, SDL_SCANCODE_TAB};
+    SDL_SCANCODE_LCTRL, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_F, SDL_SCANCODE_Q, SDL_SCANCODE_TAB,
+    SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT};
 DesktopBindings bindings = defaults;
 std::array<bool, SDL_BUTTON_X2 + 1> mouseDown{};
 std::array<bool, SDL_BUTTON_X2 + 1> mousePressed{};
 bool bindingCapture = false;
 int capturedBinding = 0;
 
-bool CompatibleBinding(int binding) {
+bool CompatibleBinding(DesktopAction action, int binding) {
     if (binding < 0) return binding >= -SDL_BUTTON_X2;
     if (binding == 0 || binding >= SDL_SCANCODE_COUNT) return false;
     switch (binding) {
     case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_BACKSPACE:
     case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_UP: case SDL_SCANCODE_DOWN:
-    case SDL_SCANCODE_LEFT: case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_E: return false;
+    case SDL_SCANCODE_E: return false;
+    case SDL_SCANCODE_LEFT: case SDL_SCANCODE_RIGHT:
+        return action == DesktopAction::PreviousTrack || action == DesktopAction::NextTrack;
     default: return true;
     }
 }
@@ -294,7 +297,8 @@ void LoadDesktopBindings(const DesktopBindings& candidate) {
     ClearWeaponInput();
     bindings = defaults;
     for (auto it = candidate.begin(); it != candidate.end(); ++it) {
-        if (!CompatibleBinding(*it) || std::find(candidate.begin(), it, *it) != it) return;
+        const auto action = static_cast<DesktopAction>(it - candidate.begin());
+        if (!CompatibleBinding(action, *it) || std::find(candidate.begin(), it, *it) != it) return;
     }
     bindings = candidate;
 }
@@ -303,7 +307,7 @@ void ResetDesktopBindings() { LoadDesktopBindings(defaults); }
 
 BindingResult AssignDesktopBinding(DesktopAction action, int binding) {
     std::lock_guard guard(lock);
-    if (!CompatibleBinding(binding)) return BindingResult::Reserved;
+    if (!CompatibleBinding(action, binding)) return BindingResult::Reserved;
     auto& current = bindings[static_cast<unsigned>(action)];
     if (binding != current && std::find(bindings.begin(), bindings.end(), binding) != bindings.end()) {
         return BindingResult::InUse;
@@ -381,6 +385,16 @@ Pad DesktopPad() {
         pad.analog[5] = bound(DesktopAction::Heal) ? 255 : 0;
         pad.analog[6] = bound(DesktopAction::Crouch) ? 255 : 0;
         pad.analog[7] = bound(DesktopAction::Fire) ? 255 : 0;
+        // Guest 11F958 maps D-pad Left/Right to 0x20/0x10. The HUD at 50B14
+        // checks the music mode and handles previous/next on the pressed edge.
+        const auto tapped = [](DesktopAction action) {
+            const int binding = bindings[static_cast<unsigned>(action)];
+            return binding < 0 ? mousePressed[-binding] : pressed[binding];
+        };
+        if (!weaponSelector) {
+            if (tapped(DesktopAction::PreviousTrack)) pad.buttons |= 0x0004;
+            if (tapped(DesktopAction::NextTrack)) pad.buttons |= 0x0008;
+        }
         if (!resumeEscapeHeld && key(SDL_SCANCODE_ESCAPE)) pad.buttons = 0x10;
     } else {
         menuShift = key(SDL_SCANCODE_LSHIFT) || key(SDL_SCANCODE_RSHIFT);

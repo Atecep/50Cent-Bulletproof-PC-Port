@@ -568,6 +568,61 @@ namespace logx {
 void Write(Level, const char*, ...) {}
 }
 
+static void TestMusicTracks() {
+    using input::BindingResult;
+    using input::DesktopAction;
+    constexpr auto previous = DesktopAction::PreviousTrack;
+    constexpr auto next = DesktopAction::NextTrack;
+    Focus(false);
+    Focus(true);
+    input::ResetDesktopBindings();
+    input::SetMouseCapturedForTest(true);
+    for (auto code : {SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT}) {
+        const auto button = code == SDL_SCANCODE_LEFT ? 4 : 8;
+        Key(code, true);
+        assert(input::DesktopPad().buttons == button);
+        SDL_Event repeat{};
+        repeat.type = SDL_EVENT_KEY_DOWN;
+        repeat.key.scancode = code;
+        repeat.key.down = repeat.key.repeat = true;
+        input::DesktopEvent(repeat);
+        assert(input::DesktopPad().buttons == 0);
+        Key(code, false);
+        Key(code, true);
+        Key(code, false);
+        assert(input::DesktopPad().buttons == button);
+        assert(input::DesktopPad().buttons == 0);
+    }
+    assert(input::AssignDesktopBinding(previous, SDL_SCANCODE_J) == BindingResult::Applied);
+    assert(input::AssignDesktopBinding(next, SDL_SCANCODE_J) == BindingResult::InUse);
+    assert(input::AssignDesktopBinding(next, SDL_SCANCODE_K) == BindingResult::Applied);
+    assert(input::AssignDesktopBinding(DesktopAction::Jump, SDL_SCANCODE_LEFT) == BindingResult::Reserved);
+    Key(SDL_SCANCODE_LEFT, true);
+    assert(!input::DesktopPad().buttons);
+    Key(SDL_SCANCODE_LEFT, false);
+    Key(SDL_SCANCODE_J, true);
+    assert(input::DesktopPad().buttons == 4);
+    Key(SDL_SCANCODE_J, false);
+    Key(SDL_SCANCODE_K, true);
+    assert(input::DesktopPad().buttons == 8);
+    Key(SDL_SCANCODE_K, false);
+    input::DesktopWeaponSelector(true);
+    Key(SDL_SCANCODE_J, true);
+    assert(!input::DesktopPad().buttons);
+    Key(SDL_SCANCODE_J, false);
+    input::DesktopWeaponSelector(false);
+    input::SetMouseCapturedForTest(false);
+    Key(SDL_SCANCODE_K, true);
+    assert(!input::DesktopPad().buttons);
+    Key(SDL_SCANCODE_K, false);
+    Key(SDL_SCANCODE_RIGHT, true);
+    assert(input::DesktopPad().buttons == 8);
+    assert(input::DesktopPad().buttons == 8);
+    Key(SDL_SCANCODE_RIGHT, false);
+    assert(input::AssignDesktopBinding(next, SDL_SCANCODE_RIGHT) == BindingResult::Applied);
+    input::ResetDesktopBindings();
+}
+
 int main() {
     assert(input::DesktopPad().connected);
     Key(SDL_SCANCODE_RETURN, true);
@@ -787,5 +842,6 @@ int main() {
     TestPromptBindings();
     TestGlobalButtonConversions();
     TestControllerCamera();
+    TestMusicTracks();
 }
 
