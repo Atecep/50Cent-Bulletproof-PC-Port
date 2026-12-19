@@ -26,6 +26,17 @@ std::atomic<uint32_t> g_next_id{0x10};
 // guest structures per thread
 constexpr uint32_t kKpcrSize = 0x400;
 constexpr uint32_t kEthreadSize = 0x200;
+constexpr uint32_t kKprocessSize = 0x100;
+
+uint32_t GuestKprocess() {
+    static const uint32_t proc = [] {
+        uint32_t p = mem::AllocSystem(kKprocessSize, 64);
+        std::memset(HostPtr(p), 0, kKprocessSize);
+        W32(p + 0x14, 18);  // KPROCESS.ThreadQuantum (6 * 3 ticks default)
+        return p;
+    }();
+    return proc;
+}
 
 void SetupGuestBlocks(Thread& t, uint32_t stack_size, uint32_t tls_size) {
     stack_size = std::max<uint32_t>(stack_size, 0x10000);
@@ -51,6 +62,7 @@ void SetupGuestBlocks(Thread& t, uint32_t stack_size, uint32_t tls_size) {
     W32(e + 0x1C, t.stack_top);                 // KTHREAD.StackBase
     W32(e + 0x20, t.stack_top - stack_size);    // KTHREAD.StackLimit
     W32(e + 0x28, t.tls);                       // KTHREAD.TlsData
+    W32(e + 0x44, GuestKprocess());             // KTHREAD.ApcState.Process
     W32(e + 0x12C, t.id);                       // ETHREAD.UniqueThread
 }
 

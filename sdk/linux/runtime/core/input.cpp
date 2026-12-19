@@ -1,6 +1,7 @@
 // controllers through SDL: Xbox, PlayStation and Switch pads read into the console controller's report
 #include "core/input.h"
 #include "core/desktop_input.h"
+#include "core/input_movie.h"
 
 #include <algorithm>
 #include <iterator>
@@ -75,12 +76,28 @@ void DeviceChanged(uint32_t id, bool added) {
     else RemovePad(SDL_JoystickID(id));
 }
 
+static unsigned LivePorts() {
+    std::lock_guard lock(g_lock);
+    unsigned ports = 1; // desktop virtual pad
+    for (unsigned port = 1; port < 4; ++port)
+        if (g_pads[port]) ports |= 1u << port;
+    return ports;
+}
+
+bool InitRecording() { return movie::Init(LivePorts()); }
+
+void AdvanceFrame() {
+    if (movie::IsRecording()) movie::AdvanceFrame(LivePorts());
+    else if (movie::IsReplaying()) movie::AdvanceFrame(0);
+}
+
 bool Connected(int port) {
+    if (movie::IsReplaying()) return port >= 0 && port < 4 && movie::ReplayConnected(port);
     std::lock_guard lock(g_lock);
     return port == 0 || (port>=0 && port<4 && g_pads[port]!=nullptr);
 }
 
-Pad Poll(int port) {
+static movie::PadSample PollLive(int port) {
     Pad p;
     {
         std::lock_guard lock(g_lock);
@@ -126,8 +143,19 @@ Pad Poll(int port) {
             if (cancel == ControllerCancel::Forwarded) cancel = ControllerCancel::Held;
         }
     }
-    if (app::kGame.pad) app::kGame.pad(port, p, cancel);
-    return p;
+    return {p, cancel, {}};
+}
+
+Pad Poll(int port) {
+    auto sample = movie::IsReplaying()
+        ? (port >= 0 && port < 4 ? movie::ReplayPad(port) : movie::PadSample{})
+        : PollLive(port);
+    if (movie::IsRecording() && port >= 0 && port < 4) {
+        if (port == 0) sample.desktop = CaptureMovieDesktopState();
+        movie::RecordPad(port, sample);
+    }
+    if (app::kGame.pad) app::kGame.pad(port, sample.pad, sample.cancel);
+    return sample.pad;
 }
 
 // the motors run until set again

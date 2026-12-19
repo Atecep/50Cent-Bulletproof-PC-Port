@@ -5,6 +5,7 @@
 #include <iostream>
 
 namespace kernel { uint8_t* g_base = nullptr; }
+namespace mem { bool IsCommitted(uint32_t address) { return address < 0x8000; } }
 // PCM-only fixture: reaching packet/event completion would invalidate this test.
 namespace kernel {
 ObjectRef FromHandle(uint32_t) { std::abort(); }

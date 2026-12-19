@@ -9,10 +9,14 @@ struct Pad {
     uint16_t buttons = 0;  // dpad up/down/left/right, start, back, left thumb, right thumb
     uint8_t analog[8] = {};  // A B X Y black white left trigger right trigger
     int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+    bool operator==(const Pad&) const = default;
 };
 
 // Physical East button state before desktop/controller arbitration.
 enum class ControllerCancel { Released, Held, Forwarded };
+
+bool InitRecording();
+void AdvanceFrame();
 
 void Init();  // window thread, before boot
 void DeviceChanged(uint32_t id, bool added);  // window thread, SDL gamepad hotplug events

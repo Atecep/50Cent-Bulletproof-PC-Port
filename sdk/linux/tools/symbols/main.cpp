@@ -626,6 +626,11 @@ bool LoadSigs(const fs::path& p, SigFile& f) {
         if (auto s = t[key].as_table())
             for (auto& [k, v] : *s) {
                 (*out)[std::string(k.str())] = v.as_table() ? ReadSig(*v.as_table()) : Sig{};
+                const Sig& sig = out->at(std::string(k.str()));
+                if (sig.nth >= sig.count) {
+                    std::fprintf(stderr, "%s: invalid nth/count for %s\n", p.string().c_str(), std::string(k.str()).c_str());
+                    return false;
+                }
                 if (out == &f.symbols) f.names.insert(std::string(k.str()));
             }
     if (auto s = t["data"].as_table())
@@ -961,17 +966,24 @@ std::vector<uint16_t> WantedBuilds(const xbe::Image& x) {
 
 // the signature folder for the image's library builds, empty after listing the available ones
 fs::path SignatureDir(const xbe::Image& x, const fs::path& xdk, uint16_t& build) {
+    std::set<uint16_t> reported;
     for (auto b : WantedBuilds(x)) {
-        if (!fs::exists(xdk / std::to_string(b) / "signatures.toml")) continue;
-        build = b;
-        return xdk / std::to_string(b);
+        if (!b || !reported.insert(b).second) continue;
+        const auto dir = xdk / std::to_string(b);
+        const bool signatures = fs::is_regular_file(dir / "signatures.toml");
+        const bool layout = fs::is_regular_file(dir / "layout.toml");
+        if (signatures && layout) {
+            build = b;
+            if (reported.size() > 1)
+                std::fprintf(stderr, "  fallback to XDK %u; verify the mixed-build ABI and layout\n", b);
+            return dir;
+        }
+        std::fprintf(stderr, "  XDK %u under %s: missing %s%s%s\n", b, xdk.string().c_str(),
+                     signatures ? "" : "signatures.toml", !signatures && !layout ? " and " : "",
+                     layout ? "" : "layout.toml");
     }
-    std::fprintf(stderr, "no signatures for these library builds; available:");
-    std::error_code ec;
-    for (auto& e : fs::directory_iterator(xdk, ec))
-        if (fs::exists(e.path() / "signatures.toml"))
-            std::fprintf(stderr, " %s", e.path().filename().string().c_str());
-    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "no usable XDK signature/layout pair for this image in %s%s\n",
+                 xdk.string().c_str(), reported.empty() ? " (no linked build hints)" : "");
     return {};
 }
 
@@ -1044,6 +1056,50 @@ std::map<std::string, uint32_t> NameSymbols(const Image& img, SigFile& sf,
                 report.push_back("  " + k + " found by .XTLID " + Hex(id));
             }
     return symbols;
+}
+
+// A mixed XBE can link a library from a different build than its primary
+// layout. Only fill unresolved names, without importing data refs or ABI.
+void MatchLinkedLibraries(const xbe::Image& x, const Image& img, const fs::path& xdk, uint16_t primary,
+                          const std::map<std::string, uint32_t>& found,
+                          std::map<std::string, uint32_t>& symbols, std::vector<std::string>& report) {
+    std::map<std::string, std::set<uint16_t>> builds;
+    for (auto& lib : x.libraries) {
+        if (lib.name == "DSOUND" || lib.name == "XNET") builds[lib.name].insert(lib.build);
+        if (lib.name == "D3D8" || lib.name == "D3D8LTCG") builds["D3D"].insert(lib.build);
+    }
+    std::set<uint32_t> used;
+    for (const auto& [name, va] : found) used.insert(va);
+    for (const auto& [name, va] : symbols) used.insert(va);
+    for (const auto& [section, versions] : builds) {
+        if (versions.size() != 1) continue;
+        auto version = *versions.begin();
+        if (!version || version == primary) continue;
+        auto path = xdk / std::to_string(version) / "signatures.toml";
+        SigFile extra;
+        if (!fs::is_regular_file(path) || !LoadSigs(path, extra)) continue;
+        std::vector<const Sig*> signatures;
+        std::vector<std::string> names;
+        for (const auto& [name, sig] : extra.symbols) {
+            if (sig.sec != section || !sig.len) continue;
+            signatures.push_back(&sig);
+            names.push_back(name);
+        }
+        if (names.empty()) continue;
+        auto hits = img.Find(signatures, false);
+        std::map<uint32_t, unsigned> claims;
+        for (auto& list : hits)
+            for (auto va : list) ++claims[va];
+        for (size_t i = 0; i < names.size(); ++i) {
+            auto slot = symbols.find(names[i]);
+            if (slot == symbols.end() || slot->second || signatures[i]->count != 1 || hits[i].size() != 1) continue;
+            auto va = hits[i].front();
+            if (claims[va] != 1 || used.count(va) || !img.CallsMatch(va, *signatures[i], true)) continue;
+            slot->second = va;
+            used.insert(va);
+            report.push_back("  " + names[i] + " matched linked " + section + " XDK " + std::to_string(version));
+        }
+    }
 }
 
 // every known start, sorted, as a bound for function extents
@@ -1307,6 +1363,8 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     std::map<std::string, uint32_t> found = FindByBytes(img, sf, report);
     std::map<std::string, uint32_t> symbols = NameSymbols(img, sf, found, report);
 
+    MatchLinkedLibraries(x, img, xdk, build, found, symbols, report);
+
     // functions the bytes did not find: the unclaimed start whose constants are closest
     std::map<uint32_t, uint32_t> claimed = Claimed(sf, found, symbols);
     std::vector<uint32_t> bounds = Bounds(img, symbols);
@@ -1325,8 +1383,20 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     s += "\n# functions the host replaces or calls by name, 0 where the image has none\n[symbols]\n" + Table(symbols);
     s += "\n[data]\n" + Table(data);
     s += AbiTable(abi);
-    if (out.empty()) std::fwrite(s.data(), 1, s.size(), stdout);
-    else std::ofstream(out, std::ios::binary) << s;
+    if (out.empty()) {
+        if (std::fwrite(s.data(), 1, s.size(), stdout) != s.size() || std::fflush(stdout) != 0) {
+            std::fprintf(stderr, "cannot write scanner output to stdout\n");
+            return 1;
+        }
+    } else {
+        std::ofstream file(out, std::ios::binary);
+        file << s;
+        file.close();
+        if (!file) {
+            std::fprintf(stderr, "cannot write scanner output to %s\n", out.string().c_str());
+            return 1;
+        }
+    }
     return 0;
 }
 

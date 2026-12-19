@@ -122,12 +122,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(framerate_timing_test PRIVATE "${SDK}/linux/runtime")
         add_test(NAME framerate_timing COMMAND framerate_timing_test)
         add_executable(desktop_input_test tests/desktop_input_test.cpp src/game/prompt_bindings.cpp
-            "${SDK}/linux/runtime/core/desktop_input.cpp")
+            "${SDK}/linux/runtime/core/desktop_input.cpp" "${SDK}/linux/runtime/core/input_movie.cpp")
         target_include_directories(desktop_input_test PRIVATE src "${SDK}/linux/runtime")
         target_link_libraries(desktop_input_test PRIVATE SDL3::SDL3-static)
         add_test(NAME desktop_input COMMAND desktop_input_test)
+        add_executable(input_movie_test tests/input_movie.cpp "${SDK}/linux/runtime/core/input_movie.cpp")
+        target_include_directories(input_movie_test PRIVATE "${SDK}/linux/runtime")
+        add_test(NAME input_movie COMMAND input_movie_test "${CMAKE_CURRENT_BINARY_DIR}/input-movie-test.input")
         add_executable(l3_crouch_test tests/l3_crouch_test.cpp src/game/input_system.cpp src/game/controller_icons.cpp
-            "${SDK}/linux/runtime/core/desktop_input.cpp")
+            "${SDK}/linux/runtime/core/desktop_input.cpp" "${SDK}/linux/runtime/core/input_movie.cpp")
         target_include_directories(l3_crouch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${SDK}/linux/runtime")
         target_link_libraries(l3_crouch_test PRIVATE tomlplusplus::tomlplusplus SDL3::SDL3-static)
         add_test(NAME l3_crouch COMMAND l3_crouch_test)
@@ -159,7 +162,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             target_link_options(dsound_voice_test PRIVATE -fuse-ld=lld -Wl,--gc-sections)
             target_link_libraries(dsound_voice_test PRIVATE pthread)
             add_executable(vertex_program_test tests/vertex_program.cpp src/game/linux_graphics.cpp
-                "${SDK}/linux/runtime/gpu/shaders.cpp")
+                "${SDK}/linux/runtime/gpu/shaders.cpp" "${SDK}/linux/runtime/gpu/texture.cpp"
+                "${SDK}/linux/runtime/gpu/vertex.cpp" "${SDK}/linux/runtime/kernel/memory.cpp")
             add_dependencies(vertex_program_test recompile_Bulletproof)
             target_include_directories(vertex_program_test PRIVATE "${SDK}/linux/runtime"
                 "${CMAKE_CURRENT_BINARY_DIR}/generated/game")
@@ -180,7 +184,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME vblank_wait COMMAND vblank_wait_test)
         add_executable(spirv_bindings_test tests/spirv_bindings.cpp
             "${SDK}/linux/runtime/gpu/spirv.cpp" "${SDK}/linux/runtime/gpu/shaders.cpp")
-        target_include_directories(spirv_bindings_test PRIVATE "${SDK}/linux/runtime" ${XBE_SHADER_INCLUDES})
+        target_include_directories(spirv_bindings_test PRIVATE "${SDK}/linux/runtime" "${CMAKE_CURRENT_BINARY_DIR}" ${XBE_SHADER_INCLUDES})
         target_compile_definitions(spirv_bindings_test PRIVATE ${XBE_SHADER_DEFINES})
         target_compile_options(spirv_bindings_test PRIVATE -ffunction-sections -fdata-sections)
         target_link_options(spirv_bindings_test PRIVATE -fuse-ld=lld -Wl,--gc-sections)
@@ -194,5 +198,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(savegame_portable_test PRIVATE "${SDK}/linux/runtime")
         target_link_libraries(savegame_portable_test PRIVATE pthread)
         add_test(NAME savegame_portable COMMAND savegame_portable_test)
+        add_executable(push_buffer_test tests/push_buffer.cpp)
+        target_include_directories(push_buffer_test PRIVATE "${SDK}/linux/runtime")
+        add_test(NAME push_buffer COMMAND push_buffer_test)
+        add_executable(vulkan_visibility_points tests/vulkan_visibility_points.cpp
+            "${SDK}/linux/runtime/gpu/vulkan.cpp" "${SDK}/linux/runtime/gpu/spirv.cpp"
+            "${SDK}/linux/runtime/gpu/shaders.cpp" "${SDK}/linux/runtime/gpu/texture.cpp"
+            "${SDK}/linux/runtime/gpu/vertex.cpp" "${SDK}/linux/runtime/gpu/render_thread.cpp"
+            "${SDK}/linux/runtime/kernel/memory.cpp" "${SDK}/linux/runtime/core/log.cpp"
+            "${SDK}/linux/runtime/core/video_trace.cpp")
+        target_include_directories(vulkan_visibility_points PRIVATE "${SDK}/linux/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}" ${XBE_SHADER_INCLUDES})
+        target_compile_definitions(vulkan_visibility_points PRIVATE ${XBE_SHADER_DEFINES})
+        target_compile_options(vulkan_visibility_points PRIVATE -msse4.1 -ffunction-sections -fdata-sections)
+        target_link_options(vulkan_visibility_points PRIVATE -fuse-ld=lld -Wl,--gc-sections)
+        target_link_libraries(vulkan_visibility_points PRIVATE Vulkan::Vulkan ${XBE_SHADER_LIBS} pthread dl)
+        add_subdirectory(tests)
     endif()
 endif()

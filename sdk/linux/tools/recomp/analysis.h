@@ -25,6 +25,8 @@ struct Hook {
 struct Config {
     std::string xbe_path;
     uint32_t title = 0, entry = 0;  // the image xbe_symbols wrote the config for, 0 = unchecked
+    bool icall_feedback = false;
+    std::set<uint32_t> checkpoints;
     std::set<uint32_t> trace;       // functions whose calls and results are logged
     std::string out_dir;
     std::vector<std::string> code_sections;
@@ -64,7 +66,13 @@ public:
     Analysis(const xbe::Image& img, const Config& cfg);
     void Run();
 
+    bool Covered(uint32_t va) const { return IsCode(va) && cover_[va - lo_] != 0; }
     bool IsCode(uint32_t va) const { return va >= lo_ && va < hi_ && code_[va - lo_]; }
+    // past a section's file data, in the zeros the loader adds up to its virtual size
+    bool InTail(uint32_t va) const {
+        const xbe::Section* s = img.SectionAt(va);
+        return s && va >= s->va + s->rsize;
+    }
     bool Decode(uint32_t va, ZydisDecodedInstruction& insn, ZydisDecodedOperand* ops) const;
     const Insn* InsnAt(uint32_t va) const {
         auto it = insns_.find(va);

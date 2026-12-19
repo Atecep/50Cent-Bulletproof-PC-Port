@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <future>
+#include <functional>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -18,7 +19,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include "app/portable_guest_abi.h"
 #else
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -32,6 +32,7 @@
 #include "SDL_render_debug_font.h"
 
 #include "app/app.h"
+#include "app/portable_guest_abi.h"
 #include "core/log.h"
 #include "cpu/x86_context.h"
 #include "kernel/crypto.h"
@@ -40,7 +41,7 @@ const X86FuncMapping* X86FuncMappings = nullptr;
 const uint32_t* X86Continuations = nullptr;
 uint32_t X86CodeBase, X86CodeEnd, X86EntryPoint;
 
-bool BindGuestFunctions(void* module);
+std::function<void()> ResolveGuestFunctions(void* module);
 extern const char kImageSha1[];
 #ifdef _WIN32
 const PortableGuestServices& GuestHostServices();
@@ -111,7 +112,7 @@ std::string CacheKey(const fs::path& compiler, const Progress& progress) {
     if (!length || length >= exe.size()) throw std::runtime_error("Could not locate the runtime executable.");
     exe.resize(length);
 #else
-    fingerprint.Add("bulletproof-guest-elf-v1");
+    fingerprint.Add("bulletproof-guest-elf-v" + std::to_string(kPortableGuestAbi));
     const fs::path exe = "/proc/self/exe";
 #endif
     fingerprint.Add(kImageSha1);
@@ -412,13 +413,62 @@ void Build(const GameFiles& game, const fs::path& compiler, const fs::path& work
     if (!Run(compiler, progress, std::move(link))) throw std::runtime_error("Guest module link failed.");
 }
 
+// A candidate owns its loader reference until publication. The published image
+// and bridge addresses then stay valid for the lifetime of the process.
+class GuestCandidate {
+public:
+    GuestCandidate() = default;
+    GuestCandidate(const GuestCandidate&) = delete;
+    GuestCandidate& operator=(const GuestCandidate&) = delete;
+    ~GuestCandidate() {
+        if (!module_) return;
 #ifdef _WIN32
-bool Load(const fs::path& path, bool retain = true) {
+        FreeLibrary(static_cast<HMODULE>(module_));
+#else
+        dlclose(module_);
+#endif
+    }
+
+    bool Resolve(const fs::path& path);
+    void Publish(const fs::path& path) {
+        // Prepare runs before kernel boot. Future::get synchronizes these
+        // writes with the caller before it starts any guest threads.
+        publish_bindings_();
+        X86FuncMappings = image_.mappings;
+        X86Continuations = image_.continuations;
+        X86CodeBase = image_.code_base;
+        X86CodeEnd = image_.code_end;
+        X86EntryPoint = image_.entry_point;
+        module_ = nullptr;  // retain the loader reference
+#ifdef _WIN32
+        LOGR("guest: loaded %ls (PE x64, unwind verified)", path.c_str());
+#else
+        LOGR("guest: loaded %s", path.c_str());
+#endif
+    }
+
+private:
+    bool ResolveBindings() {
+        if (!image_.mappings || !image_.continuations || image_.code_end <= image_.code_base ||
+            image_.entry_point < image_.code_base || image_.entry_point >= image_.code_end)
+            return false;
+        publish_bindings_ = ResolveGuestFunctions(module_);
+        return bool(publish_bindings_);
+    }
+
+    void* module_ = nullptr;
+    PortableGuestImage image_{};
+    std::function<void()> publish_bindings_;
+};
+
+#ifdef _WIN32
+bool GuestCandidate::Resolve(const fs::path& path) {
     HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) {
         LOGE("guest: cannot load %ls (error %lu)", path.c_str(), GetLastError());
         return false;
     }
+    module_ = module;
     const auto bind = reinterpret_cast<PortableGuestBind*>(GetProcAddress(module, "XbeBindGuest"));
     const auto probe = reinterpret_cast<PortableGuestProbe*>(GetProcAddress(module, "XbeProbeGuest"));
     auto check_unwind = [&] {
@@ -437,24 +487,10 @@ bool Load(const fs::path& path, bool retain = true) {
         }
         return false;
     };
-    PortableGuestImage image{};
-    if (!bind || !bind(kPortableGuestAbi, &GuestHostServices(), &image) ||
-        !image.mappings || !image.continuations || image.code_end <= image.code_base ||
-        image.entry_point < image.code_base || image.entry_point >= image.code_end ||
-        !BindGuestFunctions(module) || !check_unwind()) {
+    if (!bind || !bind(kPortableGuestAbi, &GuestHostServices(), &image_) ||
+        !check_unwind() || !ResolveBindings()) {
         LOGE("guest: incompatible dispatch, hooks or unwind ABI in %ls", path.c_str());
-        FreeLibrary(module);
         return false;
-    }
-    if (retain) {
-        X86FuncMappings = image.mappings;
-        X86Continuations = image.continuations;
-        X86CodeBase = image.code_base;
-        X86CodeEnd = image.code_end;
-        X86EntryPoint = image.entry_point;
-        LOGR("guest: loaded %ls (PE x64, unwind verified)", path.c_str());
-    } else {
-        FreeLibrary(module);
     }
     return true;
 }
@@ -463,28 +499,25 @@ fs::path CachedModule(const fs::path& root, const std::string& hash) {
     return root / ("guest-" + hash + ".dll");
 }
 #else
-bool Load(const fs::path& path) {
-    void* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!module) {
+bool GuestCandidate::Resolve(const fs::path& path) {
+    module_ = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!module_) {
         LOGE("guest: dlopen %s: %s", path.c_str(), dlerror());
         return false;
     }
     auto scalar = [&](const char* name, uint32_t& value) {
-        auto* address = static_cast<const uint32_t*>(dlsym(module, name));
+        auto* address = static_cast<const uint32_t*>(dlsym(module_, name));
         if (!address) return false;
         value = *address;
         return true;
     };
-    X86FuncMappings = static_cast<const X86FuncMapping*>(dlsym(module, "X86FuncMappings"));
-    X86Continuations = static_cast<const uint32_t*>(dlsym(module, "X86Continuations"));
-    if (!X86FuncMappings || !X86Continuations || !scalar("X86CodeBase", X86CodeBase) ||
-        !scalar("X86CodeEnd", X86CodeEnd) || !scalar("X86EntryPoint", X86EntryPoint) ||
-        X86CodeEnd <= X86CodeBase || !BindGuestFunctions(module)) {
+    image_.mappings = static_cast<const X86FuncMapping*>(dlsym(module_, "X86FuncMappings"));
+    image_.continuations = static_cast<const uint32_t*>(dlsym(module_, "X86Continuations"));
+    if (!scalar("X86CodeBase", image_.code_base) || !scalar("X86CodeEnd", image_.code_end) ||
+        !scalar("X86EntryPoint", image_.entry_point) || !ResolveBindings()) {
         LOGE("guest: incompatible dispatch or hook symbols in %s", path.c_str());
-        dlclose(module);
         return false;
     }
-    LOGR("guest: loaded %s", path.c_str());
     return true;
 }
 fs::path CachedModule(const fs::path& root, const std::string&) { return root / kGuestName; }
@@ -504,7 +537,12 @@ bool Prepare(GameFiles& game, Progress& progress) {
     if (std::ifstream f(stamp); f >> saved_key >> saved_hash && saved_key == key &&
         saved_hash.size() == 40 && saved_hash.find_first_not_of("0123456789abcdef") == std::string::npos) {
         const auto module = CachedModule(root, saved_hash);
-        if (fs::is_regular_file(module) && saved_hash == ModuleHash(module, progress) && Load(module)) return true;
+        GuestCandidate candidate;
+        if (fs::is_regular_file(module) && saved_hash == ModuleHash(module, progress) && candidate.Resolve(module)) {
+            progress.CheckCancellation();
+            candidate.Publish(module);
+            return true;
+        }
     }
 
     fs::remove_all(work);
@@ -525,16 +563,22 @@ bool Prepare(GameFiles& game, Progress& progress) {
 #ifdef _WIN32
         // A mapped PE cannot be replaced. Verify the candidate, unload it, then
         // publish by digest so another running instance can keep its old image.
-        if (!Load(temporary, false)) throw std::runtime_error("Could not load the prepared game code.");
+        {
+            GuestCandidate probe;
+            if (!probe.Resolve(temporary)) throw std::runtime_error("Could not load the prepared game code.");
+        }
         if (!fs::is_regular_file(module) || ModuleHash(module, progress) != hash)
             fs::rename(temporary, module);
-        if (!Load(module)) throw std::runtime_error("Could not load the published game code.");
+        GuestCandidate candidate;
+        if (!candidate.Resolve(module)) throw std::runtime_error("Could not load the published game code.");
 #else
-        if (!Load(temporary)) throw std::runtime_error("Could not load the prepared game code.");
+        GuestCandidate candidate;
+        if (!candidate.Resolve(temporary)) throw std::runtime_error("Could not load the prepared game code.");
         fs::rename(temporary, module);
 #endif
         fs::rename(work / "guest.key", stamp);
         fs::remove_all(work);
+        candidate.Publish(module);
         LOGR("guest: published %s", module.filename().string().c_str());
         return true;
     } catch (...) {

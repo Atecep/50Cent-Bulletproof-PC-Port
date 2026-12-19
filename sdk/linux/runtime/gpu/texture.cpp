@@ -242,10 +242,7 @@ float DepthTexel(uint32_t fmt, const uint8_t* p, uint32_t bytes) {
             uint32_t exponent = v >> 24, mantissa = (v >> 8) & 0xFFFF;
             return std::bit_cast<float>(exponent << 23 | mantissa << 7);
         }
-        default: {  // unsigned, 4 bit exponent biased 7, 12 bit mantissa, over its max 511.9375
-            uint32_t exponent = (v >> 12) + 120u, mantissa = v & 0xFFFu;
-            return std::bit_cast<float>(exponent << 23 | mantissa << 11) / 511.9375f;
-        }
+        default: return NormalizedF16(uint16_t(v));
     }
 }
 
@@ -480,6 +477,25 @@ uint64_t DirtyEpoch(uint32_t data, uint32_t size) {
         if (prev->second.end > start) epoch = prev->second.epoch;
     }
     for (; it != g_dirty.end() && it->first < end; ++it) epoch = std::max(epoch, it->second.epoch);
+    return epoch;
+}
+
+uint64_t DirtySpansSince(uint32_t data, uint32_t size, uint64_t since, std::vector<DirtySpan>& spans) {
+    spans.clear();
+    const uint64_t start = TextureAddress(data), end = start + size;
+    std::lock_guard<std::mutex> lock(g_dirty_lock);
+    auto it = g_dirty.lower_bound(start);
+    if (it != g_dirty.begin()) --it;
+    uint64_t epoch = since;
+    for (; it != g_dirty.end() && it->first < end; ++it) {
+        if (it->second.epoch <= since || it->second.end <= start) continue;
+        const auto left = std::max(start, it->first), right = std::min(end, it->second.end);
+        if (!spans.empty() && spans.back().offset + spans.back().size == left - start)
+            spans.back().size += uint32_t(right - left);
+        else
+            spans.push_back({uint32_t(left - start), uint32_t(right - left)});
+        epoch = std::max(epoch, it->second.epoch);
+    }
     return epoch;
 }
 

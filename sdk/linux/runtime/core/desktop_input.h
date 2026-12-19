@@ -5,6 +5,8 @@
 #include <string>
 
 namespace input {
+namespace movie { struct DesktopState; }
+movie::DesktopState CaptureMovieDesktopState();
 extern uint32_t mouseSensitivity;
 extern bool invertMouseY;
 

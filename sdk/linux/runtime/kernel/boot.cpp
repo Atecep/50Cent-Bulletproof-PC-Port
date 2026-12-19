@@ -152,7 +152,9 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
     }
     LOGI("boot: kernel imports resolved, %u missing", missing);
 
-    MountDefaults(game_dir, data_dir);
+    MountDefaults(game_dir, data_dir, img.title_id);
+    if (img.U32(0x124) & 1)  // XINIT_MOUNT_UTILITY_DRIVE
+        CreateSymbolicLink("\\??\\Z:", "\\Device\\Harddisk0\\Partition5");
 
     // a quick reboot into this title left its launch data page behind
     g_launch_file = data_dir + "/launch.bin";

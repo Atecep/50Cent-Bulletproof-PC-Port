@@ -292,7 +292,11 @@ int32_t PulseEvent(Object& o) {
 int32_t ReleaseSemaphore(Object& o, int32_t count, uint32_t& status) {
     std::lock_guard<std::mutex> lock(g_dispatch);
     int32_t old = o.signal;
-    if (o.limit && old + count > o.limit) {
+    if (count <= 0) {
+        status = kInvalidParameter;
+        return old;
+    }
+    if (int64_t(old) + count > (o.limit ? o.limit : INT32_MAX)) {
         status = kSemaphoreLimitExceeded;
         return old;
     }

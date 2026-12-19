@@ -1,5 +1,6 @@
 #include "core/desktop_input.h"
 #include "core/log.h"
+#include "core/input_movie.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -82,6 +83,7 @@ void ClearMotion() {
 }
 
 void DesktopEvent(const SDL_Event& e) {
+    if (movie::IsReplaying()) return;
     std::lock_guard guard(lock);
     switch (e.type) {
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -179,6 +181,7 @@ void DesktopTick(SDL_Window* window) {
 }
 
 void DesktopCamera() {
+    if (movie::IsReplaying()) return;
     static const bool trace = std::getenv("XBE_MOUSE_TRACE") != nullptr;
     float dx, dy;
     {
@@ -194,21 +197,28 @@ void DesktopCamera() {
 }
 
 bool IsMouseActive() {
+    if (movie::IsReplaying()) return movie::ReplayMouseActive();
     std::lock_guard guard(lock);
-    return focused && captured && keyboard && !rightStickHeld;
+    const bool active = focused && captured && keyboard && !rightStickHeld;
+    if (movie::IsRecording()) movie::RecordMouseActive(active);
+    return active;
 }
 
 bool ConsumeMouseDelta(float& dx, float& dy) {
-    std::lock_guard guard(lock);
-    if (!focused || !captured || !keyboard || rightStickHeld) {
-        dx = dy = 0.0f;
-        return false;
+    movie::MouseDelta delta;
+    if (movie::IsReplaying()) {
+        delta = movie::ReplayMouseDelta();
+    } else {
+        std::lock_guard guard(lock);
+        if (focused && captured && keyboard && !rightStickHeld) {
+            delta = {true, pendingX, pendingY};
+            ClearMotion();
+        }
+        if (movie::IsRecording()) movie::RecordMouseDelta(delta);
     }
-    dx = pendingX;
-    dy = pendingY;
-    pendingX = 0.0f;
-    pendingY = 0.0f;
-    return true;
+    dx = delta.x;
+    dy = delta.y;
+    return delta.active;
 }
 
 float GetMouseSensitivityFactor() {
@@ -247,6 +257,7 @@ void UpdateControllerActivity(bool active, bool rightStickActive) {
 }
 
 bool DesktopUsesKeyboardPrompts() {
+    if (movie::IsReplaying()) return movie::ReplayDesktopState().keyboardPrompts;
     std::lock_guard guard(lock);
     return keyboardPrompts;
 }
@@ -258,9 +269,14 @@ void DesktopWeaponSelector(bool active) {
 }
 
 WeaponWheelStep PeekWeaponWheelStep() {
+    if (movie::IsReplaying()) {
+        const auto step = movie::ReplayWheel();
+        return {step.direction, step.id};
+    }
     std::lock_guard guard(lock);
-    if (!weaponSelector || weaponWheel.empty()) return {};
-    return weaponWheel.front();
+    const auto step = weaponSelector && !weaponWheel.empty() ? weaponWheel.front() : WeaponWheelStep{};
+    if (movie::IsRecording()) movie::RecordWheel({step.direction, step.id});
+    return step;
 }
 
 void CompleteWeaponWheelStep(uint64_t id) {
@@ -327,7 +343,13 @@ int TakeDesktopBindingCapture() {
     return result;
 }
 
+movie::DesktopState CaptureMovieDesktopState() {
+    std::lock_guard guard(lock);
+    return {gameplay || weaponSelector, keyboardPrompts, menuShift, menuEscape};
+}
+
 bool DesktopGameplayActive() {
+    if (movie::IsReplaying()) return movie::ReplayDesktopState().gameplay;
     std::lock_guard guard(lock);
     return gameplay || weaponSelector;
 }
@@ -387,11 +409,13 @@ Pad DesktopPad() {
 }
 
 bool DesktopMenuShift() {
+    if (movie::IsReplaying()) return movie::ReplayDesktopState().menuShift;
     std::lock_guard guard(lock);
     return menuShift;
 }
 
 bool TakeDesktopMenuEscapeForResume() {
+    if (movie::IsReplaying()) return movie::TakeReplayMenuEscape();
     std::lock_guard guard(lock);
     if (!menuEscape) return false;
     menuEscape = false;

@@ -1,10 +1,19 @@
 #pragma once
+#include <bit>
 #include <cstdint>
 #include <vector>
 
 #include "gpu/state.h"
 
 namespace gpu {
+
+// F16 is unsigned e4m12 with a dedicated zero, not IEEE binary16.
+inline constexpr float kF16Max = 511.9375f;
+inline float NormalizedF16(uint16_t word) {
+    if (!word) return 0;
+    const uint32_t exponent = (word >> 12) + 120u, mantissa = word & 0xFFFu;
+    return std::bit_cast<float>(exponent << 23 | mantissa << 11) / kF16Max;
+}
 
 // What the renderer uploads a console texture format as
 enum class Host : uint8_t { BGRA8, BC1, BC2, BC3, R32F, R16Unorm, None };
@@ -53,6 +62,9 @@ bool CopySurfaceMemory(const Surface& src, const Surface& dst, uint32_t count, u
 void MarkDirty(uint32_t resource);
 void MarkDirtyRange(uint32_t data_va, uint32_t size);
 uint64_t DirtyEpoch(uint32_t data_va, uint32_t size);
+struct DirtySpan { uint32_t offset, size; };
+// Sorted, disjoint, clipped intervals relative to data_va and their latest epoch.
+uint64_t DirtySpansSince(uint32_t data_va, uint32_t size, uint64_t since, std::vector<DirtySpan>& spans);
 uint64_t DirtyRevision();
 uint32_t TextureAddress(uint32_t data);
 

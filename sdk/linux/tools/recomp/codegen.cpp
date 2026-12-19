@@ -231,6 +231,10 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
     auto m = in.mnemonic;
     uint32_t next = va + in.length;
 
+    auto indirect = [&](bool jump) {
+        return an_.cfg.icall_feedback ? Fmt("guest_diag::Indirect(ctx, base, t, 0x%Xu, %s);", va, jump ? "true" : "false")
+                                      : std::string("x86_icall(ctx, base, t);");
+    };
     // control flow first
     switch (m) {
         case ZYDIS_MNEMONIC_CALL: {
@@ -252,7 +256,7 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
                 Line(Fmt("\tX86_PUSH32(0x%Xu); x86_kernel(ctx, base, %u);", next, ord & 0x7FFFFFFF));
             } else {
                 std::string ea = ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? AddrExpr(ops[0]) : "";
-                Line(Fmt("\t{ uint32_t t = %s; X86_PUSH32(0x%Xu); x86_icall(ctx, base, t); }", Read(ops[0], ea).c_str(), next));
+                Line(Fmt("\t{ uint32_t t = %s; X86_PUSH32(0x%Xu); %s }", Read(ops[0], ea).c_str(), next, indirect(false).c_str()));
             }
             pending_.valid = false;
             return;
@@ -267,13 +271,15 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
                 auto jt = an_.jump_tables.find(va);
                 std::string ea = ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? AddrExpr(ops[0]) : "";
                 if (jt != an_.jump_tables.end()) {
-                    Line(Fmt("\tswitch (%s) {", Read(ops[0], ea).c_str()));
+                    const auto operand = Read(ops[0], ea);
+                    Line(Fmt(an_.cfg.icall_feedback ? "\tswitch (uint32_t t = %s) {" : "\tswitch (%s) {", operand.c_str()));
                     std::set<uint32_t> done;
                     for (uint32_t t : jt->second.targets) {
-                        if (!done.insert(t).second) continue;
+                        if (!t || !done.insert(t).second) continue;
                         Line(Fmt("\tcase 0x%Xu: %s", t, Target(t).c_str()));
                     }
-                    Line(Fmt("\tdefault: { X86_SAVE_FLAGS(); x86_icall(ctx, base, %s); return; }", Read(ops[0], ea).c_str()));
+                    const auto fallback = an_.cfg.icall_feedback ? indirect(true) : "x86_icall(ctx, base, " + operand + ");";
+                    Line(Fmt("\tdefault: { X86_SAVE_FLAGS(); %s return; }", fallback.c_str()));
                     Line("\t}");
                 } else if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && ops[0].mem.base == ZYDIS_REGISTER_NONE &&
                            ops[0].mem.index == ZYDIS_REGISTER_NONE &&
@@ -283,7 +289,7 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
                     an_.img.Read32(uint32_t(ops[0].mem.disp.value), ord);
                     Line(Fmt("\tx86_kernel(ctx, base, %u); return;", ord & 0x7FFFFFFF));
                 } else {
-                    Line(Fmt("\t{ uint32_t t = %s; X86_SAVE_FLAGS(); x86_icall(ctx, base, t); return; }", Read(ops[0], ea).c_str()));
+                    Line(Fmt("\t{ uint32_t t = %s; X86_SAVE_FLAGS(); %s return; }", Read(ops[0], ea).c_str(), indirect(true).c_str()));
                 }
             }
             pending_.valid = false;

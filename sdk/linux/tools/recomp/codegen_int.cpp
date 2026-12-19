@@ -86,8 +86,10 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
         case ZYDIS_MNEMONIC_PREFETCHT2:
         case ZYDIS_MNEMONIC_PREFETCHW:
         case ZYDIS_MNEMONIC_FNOP:
-        case ZYDIS_MNEMONIC_EMMS:
         case ZYDIS_MNEMONIC_FWAIT:
+            return true;
+        case ZYDIS_MNEMONIC_EMMS:
+            Line("\tctx.fpuOccupied = 0;");
             return true;
         case ZYDIS_MNEMONIC_SFENCE:
         case ZYDIS_MNEMONIC_LFENCE:
@@ -281,10 +283,10 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
         case ZYDIS_MNEMONIC_IDIV: {
             bool sgn = m == ZYDIS_MNEMONIC_IDIV;
             unsigned w = ops[0].size;
-            std::string trap = F("x86_trap(ctx, 0x%X, \"divide error\");", va);
+            std::string trap = F("{ X86_SAVE_FLAGS(); x86_divide_error(ctx, base, 0x%X); }", va);
             if (w == 8) {
                 if (sgn)
-                    emit(F("int16_t n = (int16_t)ctx.eax; int8_t d = (int8_t)%s; if (!d) %s int16_t q = n / d; if (q != (int8_t)q) %s "
+                    emit(F("int16_t n = (int16_t)ctx.eax; int8_t d = (int8_t)%s; if (!d) %s int q = n / d; if (q < -128 || q > 127) %s "
                            "ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint8_t)q | ((uint32_t)(uint8_t)(n %% d) << 8);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str()));
                 else
@@ -294,7 +296,7 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
             } else if (w == 16) {
                 if (sgn)
                     emit(F("int32_t n = (int32_t)(((ctx.edx & 0xFFFFu) << 16) | (ctx.eax & 0xFFFFu)); int16_t d = (int16_t)%s; if (!d) %s "
-                           "int32_t q = n / d; if (q != (int16_t)q) %s ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)q; ctx.edx = (ctx.edx & 0xFFFF0000u) | (uint16_t)(n %% d);",
+                           "int64_t q = (int64_t)n / d; if (q < -32768 || q > 32767) %s ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)q; ctx.edx = (ctx.edx & 0xFFFF0000u) | (uint16_t)(n - q * d);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str()));
                 else
                     emit(F("uint32_t n = ((ctx.edx & 0xFFFFu) << 16) | (ctx.eax & 0xFFFFu); uint16_t d = (uint16_t)%s; if (!d) %s "

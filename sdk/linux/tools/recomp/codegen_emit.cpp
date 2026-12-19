@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <algorithm>
 #include <cctype>
 #include <cstdarg>
@@ -28,12 +29,14 @@ static void WriteIfChanged(const fs::path& p, const std::string& text) {
     }
     std::ofstream out(p, std::ios::binary);
     out << text;
+    out.close();
+    if (!out) throw std::runtime_error("cannot write generated file " + p.string());
 }
 
-std::string CodeGen::EmitFunction(uint32_t entry) {
+std::string CodeGen::EmitFunction(uint32_t entry, const std::vector<uint32_t>& body) {
     entry_ = entry;
     pending_.valid = false;
-    std::vector<uint32_t> body = an_.Body(entry);
+    bool seh = false;
     body_set_.clear();
     body_set_.insert(body.begin(), body.end());
     labels_.clear();
@@ -45,7 +48,7 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
         if (in->flow == Flow::Jcc || in->flow == Flow::Jmp) targets.insert(in->target);
         if (in->flow == Flow::JmpIndirect) {
             auto jt = an_.jump_tables.find(va);
-            if (jt != an_.jump_tables.end()) targets.insert(jt->second.targets.begin(), jt->second.targets.end());
+            if (jt != an_.jump_tables.end()) for (uint32_t t : jt->second.targets) if (t) targets.insert(t);
         }
     }
     for (size_t i = 0; i < body.size(); i++) {
@@ -70,6 +73,8 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
             Line(F("loc_%08X:", va));
             pending_.valid = false;
         }
+        if (an_.cfg.checkpoints.count(va))
+            Line(F("\tX86_SAVE_FLAGS(); guest_diag::Checkpoint(ctx, 0x%Xu);", va));
         if (!an_.cfg.hooks.empty()) EmitHooks(va, false);
         const Insn* info = an_.InsnAt(va);
         ZydisDecodedInstruction in;
@@ -79,6 +84,12 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
             pending_.valid = false;
             continue;
         }
+        // A write to fs:[0] installs an SEH frame. Reuse this decode to
+        // identify functions which may resume a CRT catch continuation.
+        if (in.mnemonic == ZYDIS_MNEMONIC_MOV && ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            ops[0].mem.segment == ZYDIS_REGISTER_FS && ops[0].mem.base == ZYDIS_REGISTER_NONE &&
+            ops[0].mem.index == ZYDIS_REGISTER_NONE && ops[0].mem.disp.value == 0)
+            seh = true;
         Line("\t// " + F("%08X ", va) + Text(va, in, ops));
         uint32_t next_body = i + 1 < body.size() ? body[i + 1] : 0;
         EmitInsn(va, in, ops, next_body);
@@ -92,17 +103,6 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
             else
                 Line(F("\tx86_trap(ctx, 0x%X, \"fell off decoded code\");", next));
         }
-    }
-    // a function that registers an SEH frame (mov fs:[0], ...) may be where a C++ catch resumes: the CRT's jump to
-    // the continuation throws X86Resume, caught by the innermost such frame whose stack holds the resume esp
-    bool seh = false;
-    for (uint32_t va : body) {
-        ZydisDecodedInstruction in;
-        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-        if (an_.Decode(va, in, ops) && in.mnemonic == ZYDIS_MNEMONIC_MOV && ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
-            ops[0].mem.segment == ZYDIS_REGISTER_FS && ops[0].mem.base == ZYDIS_REGISTER_NONE &&
-            ops[0].mem.index == ZYDIS_REGISTER_NONE && ops[0].mem.disp.value == 0)
-            seh = true;
     }
     std::string out;
     out += F("X86_FUNC(__imp__%s) {\n", FuncName(entry).c_str());
@@ -139,7 +139,7 @@ int CodeGen::RetBytes(const std::vector<uint32_t>& body) const {
     return n;
 }
 
-bool CodeGen::CheckHooks(const std::vector<uint32_t>& funcs) const {
+bool CodeGen::CheckHooks(const std::map<uint32_t, std::vector<uint32_t>>& bodies) const {
     bool ok = true;
     auto fail = [&](const Hook& h, uint32_t f, const char* why) {
         std::fprintf(stderr, "[[hook]] %s at %08X%s: %s\n", h.call.c_str(), h.at, f ? F(" in %s", FuncName(f).c_str()).c_str() : "",
@@ -147,8 +147,7 @@ bool CodeGen::CheckHooks(const std::vector<uint32_t>& funcs) const {
         ok = false;
     };
     std::set<uint32_t> placed;
-    for (uint32_t f : funcs) {
-        std::vector<uint32_t> body = an_.Body(f);
+    for (const auto& [f, body] : bodies) {
         std::set<uint32_t> in(body.begin(), body.end());
         for (uint32_t va : body)
             for (auto [it, e] = an_.cfg.hooks.equal_range(va); it != e; ++it) {
@@ -230,12 +229,18 @@ std::vector<uint32_t> WriteImageSymbols(const Config& cfg, const fs::path& out) 
 bool CodeGen::Run() {
     std::vector<uint32_t> funcs(an_.functions.begin(), an_.functions.end());
     std::sort(funcs.begin(), funcs.end());
-    if (!an_.cfg.hooks.empty() && !CheckHooks(funcs)) return false;
+    // Bodies depend on the final entry points and overrides. Keep them
+    // local to this emission and release each one after its last use.
+    std::map<uint32_t, std::vector<uint32_t>> bodies;
+    for (auto f : funcs) bodies.emplace(f, an_.Body(f));
+    if (!an_.cfg.hooks.empty() && !CheckHooks(bodies)) return false;
 
     const auto absent = WriteImageSymbols(an_.cfg, out_);
 
     // shared declarations
     std::string shared = "#pragma once\n#include \"cpu/x86_ops.h\"\n\n";
+    if (an_.cfg.icall_feedback || !an_.cfg.checkpoints.empty())
+        shared += "#include \"cpu/x86_diagnostics.h\"\n";
     for (uint32_t f : funcs) shared += F("X86_EXTERN_FUNC(%s);\n", FuncName(f).c_str());
     for (uint32_t f : absent) shared += F("X86_EXTERN_FUNC(%s);\n", FuncName(f).c_str());
     std::map<std::string, bool> hooks;
@@ -246,9 +251,17 @@ bool CodeGen::Run() {
     // partition by instruction count so the files compile in similar time
     size_t total = 0;
     std::vector<size_t> weight(funcs.size());
+    auto missing = an_.cfg.checkpoints;
     for (size_t i = 0; i < funcs.size(); i++) {
-        weight[i] = an_.Body(funcs[i]).size() + 8;
+        const auto& body = bodies.at(funcs[i]);
+        if (!missing.empty())
+            for (auto va : body) missing.erase(va);
+        weight[i] = body.size() + 8;
         total += weight[i];
+    }
+    if (!missing.empty()) {
+        for (auto va : missing) std::fprintf(stderr, "checkpoint %08X: no generated instruction\n", va);
+        return false;
     }
     uint32_t parts = std::max<uint32_t>(1, an_.cfg.partitions);
     size_t per = total / parts + 1;
@@ -257,7 +270,8 @@ bool CodeGen::Run() {
         std::string text = "#include \"x86_recomp_shared.h\"\n\n";
         size_t acc = 0;
         while (fi < funcs.size() && (acc < per || p == parts - 1)) {
-            text += EmitFunction(funcs[fi]);
+            auto body = bodies.extract(funcs[fi]);
+            text += EmitFunction(funcs[fi], body.mapped());
             acc += weight[fi];
             fi++;
         }

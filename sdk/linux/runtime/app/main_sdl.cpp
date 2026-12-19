@@ -38,6 +38,7 @@
 #include "app/app.h"
 #include "app/platform.h"
 #include "core/input.h"
+#include "core/input_movie.h"
 #include "core/log.h"
 #include "gpu/backend.h"  // gpu::g_capture (F3)
 #include "gpu/vulkan.h"
@@ -380,6 +381,8 @@ bool HandleEvent(const SDL_Event& e) {  // window thread; true: quit
     if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
         if (e.key.scancode == SDL_SCANCODE_F3) {
             DumpThreads();
+        } else if (e.key.scancode == SDL_SCANCODE_F4) {
+            input::movie::Mark();
         } else if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)) {
             // Alt+Enter: desktop fullscreen and back, without rewriting the
             // saved display mode (the F1 panel owns that setting).
@@ -623,6 +626,7 @@ int main(int argc, char** argv) {
     // in the loop below, once gpu::GetVulkanHandles() is valid.
 
     input::Init();
+    if (!input::InitRecording()) return 1;
     if (app::kGame.window) app::kGame.window(app::g_window);
     std::string hdd = app::Instance() > 1 ? "hdd" + std::to_string(app::Instance()) : "hdd";
     if (app::Instance()) SDL_SetWindowTitle(app::g_window, (title + " [" + std::to_string(app::Instance()) + "]").c_str());

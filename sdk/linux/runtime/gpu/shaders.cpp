@@ -54,6 +54,7 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 amb;
     float4 lt[56];
     float4 uvrect[4];
+    float4 clipZ;
 };
 )";
 
@@ -588,11 +589,17 @@ bool PixelKey::operator==(const PixelKey& o) const { return std::memcmp(this, &o
 std::string ShaderHooks::Constants() const { return "    float4 ext;\n"; }
 
 std::string ShaderHooks::Shadow() const {
-    return R"(// the sampler compares, a linear filter blends the four results like the console does
-float4 shadow(Texture2D<float> t, SamplerComparisonState s, float2 uv, float z, int fmt, float2 px, float2 size) {
-    float mx = fmt == 2 ? 65535.0 : 16777215.0;
-    return t.SampleCmpLevelZero(s, uv, clamp(z, 0, mx) / mx).xxxx;
+    // Keep resources at their global bindings. Passing an image or sampler
+    // through an HLSL function can generate illegal Function storage in SPIR-V.
+    return R"(
+float shadowReference(float z, int fmt) {
+    float mx = fmt == 3 ? 511.9375 : fmt == 2 ? 65535.0 : 16777215.0;
+    float value = clamp(z, 0, mx);
+    // M-1 times a rounded reciprocal of M can round up to 1 in D24.
+    precise float upper = 1.0 - (mx - value) / mx;
+    return fmt == 1 && value > mx * 0.5 ? upper : value / mx;
 }
+#define shadow(t,s,uv,z,fmt,px,size) t.SampleCmpLevelZero(s, uv, shadowReference(z, fmt)).xxxx
 )";
 }
 
@@ -718,7 +725,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     return k;
 }
 
-std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, uint64_t decode, PointShader point) {
+std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, uint64_t decode, PointShader point, std::string_view epilogue) {
     std::string s = Common(point);
     s += kVsHelpers;
     s += VsInputs(regs, decode, point);
@@ -757,6 +764,7 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
         }
         if (k.f(3, 0, 1)) break;  // last instruction
     }
+    s += epilogue;
     s += kVsEpilogue;
     return PointEpilogue(std::move(s), point, true);
 }
@@ -793,8 +801,10 @@ FixedKey MakeFixedKey(const State& s) {
 }
 
 // D3D's fixed function vertex pipeline: transform, lighting in view space, texture coordinate generation and transforms
-std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& f, PointShader point) {
+std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& f, PointShader point, bool clipDepth) {
     std::string s = Common(point);
+    if (clipDepth)
+        s.insert(s.find("    float4 pos : SV_Position;"), "    float2 depthClip : SV_ClipDistance;\n");
     s += kVsHelpers;
     s += VsInputs(regs, decode, point);
     s += kVsPrologue;
@@ -891,6 +901,10 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     o.tc2 = oT2;
     o.tc3 = oT3;
 )";
+    if (clipDepth) s += R"(
+    precise float originalZ = dot(ip, clipZ);
+    o.depthClip = float2(originalZ, cp.w - originalZ);
+)";
     s += (f.light & kFixedRangeFog) ? "    o.fogamt = fogfactor(length(vp));\n"
                                    : "    o.fogamt = fogfactor(abs(cp.z));\n";
     s += "    return o;\n}\n";
@@ -899,8 +913,9 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
 
 std::string PixelHlsl(const PixelKey& k) {
     std::string s = Common();
-    if (k.smoothing & (kCoverageMask | kCoverageAlpha))
+    if (k.wbuffer || (k.smoothing & (kCoverageMask | kCoverageAlpha)))
         s.insert(s.rfind("};"), "    float4 pointData;\n    float4 coverage;\n");
+    if (k.wbuffer) s.insert(s.rfind("};"), "    float4 wParams;\n");
     s += PsHelpers();
     for (int i = 0; i < 4; i++) {
         const TexInfo& t = k.tex[i];
@@ -909,7 +924,15 @@ std::string PixelHlsl(const PixelKey& k) {
         if (!t.shadow && t.kind == kTex2D && (t.flags & kTexWide))
             s += F(kWideTap, i, i, i);
     }
-    s += F("float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n");
+    if (k.wbuffer) {
+        // FragCoord.w is the interpolated reciprocal clip W.
+        s += R"(
+float4 main(VOut i, bool front : SV_IsFrontFace, out float depth : SV_Depth) : SV_Target {
+    precise float wd = wParams.x / i.pos.w + wParams.y;
+    float slope = max(abs(ddx(wd)), abs(ddy(wd)));
+    depth = saturate(wd + wParams.z + wParams.w * slope);
+)";
+    } else s += "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
     s += "    float4 tc0 = i.tc0, tc1 = i.tc1, tc2 = i.tc2, tc3 = i.tc3;\n";
     s += k.two_sided ? "    float4 v0 = front ? i.d0 : i.b0, v1 = front ? i.d1 : i.b1;\n" : "    float4 v0 = i.d0, v1 = i.d1;\n";
     s += "    if (misc.w == 0) v1 = float4(0, 0, 0, 1);\n";

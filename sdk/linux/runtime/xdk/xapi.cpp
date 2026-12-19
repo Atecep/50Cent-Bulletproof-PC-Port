@@ -32,8 +32,10 @@ void UpdatePorts() {
 struct Handle {
     uint32_t port;
     uint32_t packet;
+    uint64_t generation;
     input::Pad last;
 };
+uint64_t g_generation = 0;
 std::unordered_map<uint32_t, Handle> g_handles;
 
 }  // namespace
@@ -73,26 +75,28 @@ HLE_STDCALL(XInputOpen, 4) {
         return 0;
     }
     uint32_t h = mem::AllocSystem(16);
+    if (!h) return 0;
     std::lock_guard<std::mutex> lock(g_ports_lock);
-    g_handles[h] = {port, 0, {}};
+    g_handles[h] = {port, 0, ++g_generation, {}};
     LOGI("xapi: XInputOpen port=%u handle=0x%X", port, h);
     return h;
 }
 
 HLE_STDCALL(XInputClose, 1) {
     std::lock_guard<std::mutex> lock(g_ports_lock);
-    g_handles.erase(a[0]);
-    mem::FreeSystem(a[0]);
+    if (g_handles.erase(a[0])) mem::FreeSystem(a[0]);
     return 0;
 }
 
 HLE_STDCALL(XInputGetState, 2) {
     uint32_t port;
+    uint64_t generation;
     {
         std::lock_guard<std::mutex> lock(g_ports_lock);
         auto it = g_handles.find(a[0]);
         if (it == g_handles.end()) return 6;  // ERROR_INVALID_HANDLE
         port = it->second.port;
+        generation = it->second.generation;
     }
     input::Pad p = input::Poll(int(port));
     if (!p.connected) {
@@ -100,9 +104,12 @@ HLE_STDCALL(XInputGetState, 2) {
         return 1167;  // ERROR_DEVICE_NOT_CONNECTED
     }
     std::lock_guard<std::mutex> lock(g_ports_lock);
-    Handle& h = g_handles[a[0]];
+    // Poll may call title code. Do not resurrect a closed or recycled handle.
+    auto it = g_handles.find(a[0]);
+    if (it == g_handles.end() || it->second.generation != generation) return 6;
+    Handle& h = it->second;
     const bool buttons_changed = p.buttons != h.last.buttons || std::memcmp(p.analog, h.last.analog, 8) != 0;
-    if (std::memcmp(&p, &h.last, sizeof(p))) h.packet++;
+    if (p != h.last) h.packet++;
     h.last = p;
     if (buttons_changed)
         LOGI("xapi: XInputGetState port=%u packet=%u wButtons=0x%04X analog=%02X %02X %02X %02X %02X %02X %02X %02X", port,
@@ -123,13 +130,27 @@ HLE_STDCALL(XInputGetState, 2) {
 
 HLE_STDCALL(XInputSetState, 2) {
     uint32_t port;
+    uint64_t generation;
     {
         std::lock_guard<std::mutex> lock(g_ports_lock);
         auto it = g_handles.find(a[0]);
         if (it == g_handles.end()) return 6;
         port = it->second.port;
+        generation = it->second.generation;
     }
     uint32_t fb = a[1];
+    const bool connected = input::Connected(int(port));
+    // Claim feedback for this generation after looking up the port. Never hold
+    // the handle lock across Rumble, which may call a title hook.
+    {
+        std::lock_guard<std::mutex> lock(g_ports_lock);
+        auto it = g_handles.find(a[0]);
+        if (it == g_handles.end() || it->second.generation != generation) return 6;
+    }
+    if (!connected) {
+        W32(fb, 1167);
+        return 1167;
+    }
     // XINPUT_FEEDBACK_HEADER is dwStatus, hEvent and 58 reserved bytes, the rumble follows
     input::Rumble(int(port), R16(fb + 66), R16(fb + 68));
     W32(fb, 0);

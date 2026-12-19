@@ -183,6 +183,8 @@ struct GameInfo {
     const IndexedTextureOverlay* indexed_texture_overlay = nullptr;
     // Optional guest return address for a CopyRects that must finish before CPU writes resume.
     uint32_t ordered_copy_caller = 0;
+    // Guest extent of dedicated offscreen D16 shadow maps to leave unscaled on Vulkan.
+    std::pair<uint32_t, uint32_t> native_offscreen_d16_extent{};
 };
 extern const GameInfo kGame;
 

@@ -1,13 +1,14 @@
 #include "gpu/spirv.h"
+#include "gpu/cas_shader.h"
 #include "gpu/shaders.h"
+#include "gpu/smaa_shader.h"
 #include "core/log.h"
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <set>
 #include <cstdlib>
+#include <fstream>
 namespace logx {
 void Write(Level, const char* fmt, ...) {
     va_list args; va_start(args, fmt); std::vfprintf(stderr, fmt, args); va_end(args); std::fputc('\n', stderr);
@@ -104,5 +105,41 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target {
     std::vector<uint32_t> wideWords;
     Check(gpu::CompileHlslToSpirv(gpu::PixelHlsl(wide),"main",true,wideWords,&error), error.c_str());
     Verify(wideWords, false);
+    gpu::PixelKey shadow = wide;
+    shadow.tex[0].flags = 0;
+    shadow.tex[0].shadow = 1;
+    for (unsigned mode : {0u, 1u, 2u}) {
+        shadow.programmable = mode != 0;
+        shadow.tex_modes = mode;
+        shadow.final_abcd = 8; // TEX0
+        shadow.final_efg = 0x1800;
+        std::vector<uint32_t> module;
+        if (!gpu::CompileHlslToSpirv(gpu::PixelHlsl(shadow), "main", true, module, &error)) {
+            std::cerr << error << '\n';
+            return 1;
+        }
+        Verify(module, false);
+    }
+    for (bool fragment : {false, true}) {
+        const auto& entries = fragment ? gpu::kSmaaPixelEntries : gpu::kSmaaVertexEntries;
+        for (const char* entry : entries) {
+            std::vector<uint32_t> smaaWords;
+            if (!gpu::CompileHlslToSpirv(gpu::SmaaShaderSource(fragment), entry, fragment, smaaWords, &error)) {
+                std::cerr << entry << ": " << error << '\n';
+                return 1;
+            }
+            Verify(smaaWords, false);
+        }
+    }
+    for (bool fragment : {false, true}) {
+        const auto* entry = fragment ? gpu::kCasPixelEntry : gpu::kCasVertexEntry;
+        const std::string source = fragment ? gpu::CasPixelSource() : gpu::kCasVertexSource;
+        std::vector<uint32_t> casWords;
+        if (!gpu::CompileHlslToSpirv(source, entry, fragment, casWords, &error)) {
+            std::cerr << entry << ": " << error << '\n';
+            return 1;
+        }
+        Verify(casWords, false);
+    }
     std::cout << "PASS: shader descriptor ABI for uniform buffers, separate images and samplers\n";
 }

@@ -4,6 +4,7 @@
 #include <iostream>
 namespace kernel { uint8_t* g_base = nullptr; }
 namespace logx { void Write(Level, const char*, ...) {} }
+namespace app { float HostAspect() { return 4.0f / 3.0f; } }
 X86_EXTERN_FUNC(sub_00250E10);
 X86_EXTERN_FUNC(sub_0024DC70);
 static void Check(bool ok, const char* why) {

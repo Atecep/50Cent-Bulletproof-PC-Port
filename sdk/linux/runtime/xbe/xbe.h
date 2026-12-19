@@ -82,6 +82,7 @@ struct Image {
     }
 
     bool Parse(std::vector<uint8_t> data, std::string& error) {
+        *this = {};
         file = std::move(data);
         if (file.size() < 0x180 || std::memcmp(file.data(), "XBEH", 4)) {
             error = "not an XBE";
@@ -98,7 +99,16 @@ struct Image {
         stack_commit = U32(0x130);
         heap_reserve = U32(0x134);
         heap_commit = U32(0x138);
-        auto inside = [&](uint32_t v) { return v >= base && v < base + image_size; };
+        auto header_range = [&](uint32_t va, uint64_t length) {
+            return va >= base && uint64_t(va - base) + length <= header_size;
+        };
+        if (header_size > file.size() || header_size > image_size ||
+            uint64_t(base) + image_size > UINT32_MAX || nsec > 1024 ||
+            !header_range(sec_addr, uint64_t(nsec) * 56)) {
+            error = "invalid XBE header or section table";
+            return false;
+        }
+        auto inside = [&](uint32_t v) { return v >= base && v - base < image_size; };
         if (inside(ep ^ kRetailEntryKey) && inside(kt ^ kRetailThunkKey)) {
             entry = ep ^ kRetailEntryKey;
             kernel_thunk = kt ^ kRetailThunkKey;
@@ -119,12 +129,28 @@ struct Image {
             s.raw = U32(o + 12);
             s.rsize = U32(o + 16);
             uint32_t name = U32(o + 20);
-            if (name - base < header_size)
-                s.name = reinterpret_cast<const char*>(file.data() + (name - base));
+            if (!inside(s.va) || uint64_t(s.va - base) + s.vsize > image_size ||
+                uint64_t(s.raw) + s.rsize > file.size()) {
+                error = "invalid XBE section extent";
+                return false;
+            }
+            if (header_range(name, 1)) {
+                const auto* start = reinterpret_cast<const char*>(file.data() + (name - base));
+                const auto* end = static_cast<const char*>(std::memchr(start, 0, header_size - (name - base)));
+                if (!end) {
+                    error = "unterminated XBE section name";
+                    return false;
+                }
+                s.name.assign(start, end);
+            }
             sections.push_back(s);
         }
         uint32_t nlib = U32(0x160), lib_addr = U32(0x164);
-        for (uint32_t i = 0; i < nlib && lib_addr; i++) {
+        if (nlib && !header_range(lib_addr, uint64_t(nlib) * 16)) {
+            error = "invalid XBE library table";
+            return false;
+        }
+        for (uint32_t i = 0; i < nlib; i++) {
             uint32_t o = lib_addr - base + i * 16;
             Library l;
             char n[9] = {};
@@ -133,10 +159,10 @@ struct Image {
             std::memcpy(&l.major, file.data() + o + 8, 8);  // major, minor, build and flags, four uint16 in order
             libraries.push_back(l);
         }
-        if (cert - base + 12 <= file.size()) title_id = U32(cert - base + 8);  // certificate +8 is the title id
+        if (header_range(cert, 12)) title_id = U32(cert - base + 8);  // certificate +8 is the title id
         if (tls_addr) {
             int64_t o = Offset(tls_addr);
-            if (o >= 0) {
+            if (o >= 0 && uint64_t(o) + 24 <= file.size()) {
                 tls.data_start = U32(uint32_t(o));
                 tls.data_end = U32(uint32_t(o) + 4);
                 tls.index_addr = U32(uint32_t(o) + 8);

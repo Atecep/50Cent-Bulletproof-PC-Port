@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <optional>
 
 #include "analysis.h"
@@ -51,6 +52,16 @@ static bool ParseExit(const toml::node* n, Hook::Exit& e) {
 //   [abi] name = ["esi", "stack", ...]  where a [symbols] function takes each API argument when the image does not
 //     use the convention the host declares: a register, or "stack" for the next stack slot, which the callee pops
 static bool LoadConfig(const fs::path& path, Config& cfg, const fs::path& xdk_dir) {
+    static thread_local unsigned depth = 0;
+    if (depth >= 32) {
+        std::fprintf(stderr, "%s: config include nesting exceeds 32 levels\n", path.string().c_str());
+        return false;
+    }
+    struct DepthGuard {
+        unsigned& depth;
+        explicit DepthGuard(unsigned& value) : depth(value) { ++depth; }
+        ~DepthGuard() { --depth; }
+    } guard(depth);
     toml::table t;
     try {
         t = toml::parse_file(path.string());
@@ -80,10 +91,40 @@ static bool LoadConfig(const fs::path& path, Config& cfg, const fs::path& xdk_di
     if (auto v = t["xbe"]["path"].value<std::string>()) cfg.xbe_path = *v;
     if (auto v = t["xbe"]["title"].value<int64_t>()) cfg.title = uint32_t(*v);
     if (auto v = t["xbe"]["entry"].value<int64_t>()) cfg.entry = uint32_t(*v);
+    if (auto feedback = t["xbe"]["icall_feedback"]) {
+        if (!feedback.is_boolean()) {
+            std::fprintf(stderr, "[xbe].icall_feedback must be a boolean\n");
+            return false;
+        }
+        cfg.icall_feedback = feedback.value_or(false);
+    }
+    if (auto points = t["xbe"]["checkpoints"]) {
+        auto list = points.as_array();
+        if (!list) {
+            std::fprintf(stderr, "[xbe].checkpoints must be an array of guest addresses\n");
+            return false;
+        }
+        for (auto& item : *list) {
+            auto va = item.value_exact<int64_t>();
+            if (!va || *va <= 0 || *va > UINT32_MAX) {
+                std::fprintf(stderr, "invalid checkpoint address\n");
+                return false;
+            }
+            cfg.checkpoints.insert(uint32_t(*va));
+        }
+    }
     if (auto a = t["xbe"]["trace"].as_array())
         for (auto& i : *a) cfg.trace.insert(uint32_t(i.value_or(int64_t(0))));
     if (auto v = t["xbe"]["out"].value<std::string>()) cfg.out_dir = *v;
-    if (auto v = t["xbe"]["partitions"].value<int64_t>()) cfg.partitions = uint32_t(*v);
+    if (auto parts = t["xbe"]["partitions"]) {
+        auto v = parts.value_exact<int64_t>();
+        if (!v || *v < 1 || *v > 256) {
+            std::fprintf(stderr, "%s: [xbe].partitions must be an integer between 1 and 256\n",
+                         path.string().c_str());
+            return false;
+        }
+        cfg.partitions = uint32_t(*v);
+    }
     if (auto v = t["xbe"]["gap_fill"].value<bool>()) cfg.gap_fill = *v;
     if (auto v = t["xbe"]["pointer_seeds"].value<bool>()) cfg.pointer_seeds = *v;
     if (auto a = t["xbe"]["code_sections"].as_array())
@@ -191,15 +232,70 @@ static bool CheckOverrides(const Analysis& an) {
     return ok;
 }
 
-int main(int argc, char** argv) {
+
+// Query the same decoded CFG and overrides used by compilation. No generated
+// files are opened in this mode. Input and output addresses are decimal.
+static int Diagnose(const Analysis& an) {
+    std::map<uint32_t, std::vector<uint32_t>> owners;
+    uint32_t va;
+    while (std::cin >> va) owners.try_emplace(va);
+    if (!std::cin.eof()) return 1;
+    for (auto entry : an.functions)
+        for (auto at : an.Body(entry))
+            if (auto it = owners.find(at); it != owners.end()) it->second.push_back(entry);
+
+    ZydisFormatter fmt;
+    ZydisFormatterInit(&fmt, ZYDIS_FORMATTER_STYLE_INTEL);
+    for (auto& [at, entries] : owners) {
+        const auto* insn = an.InsnAt(at);
+        auto section = an.img.SectionAt(at);
+        std::string_view kind = "outside";
+        char text[256]{};
+        if (section && (section->flags & xbe::kExecutable) && an.IsCode(at)) {
+            ZydisDecodedInstruction in;
+            ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+            if (an.continuations.count(at)) kind = "continuation";
+            else if (an.functions.count(at)) kind = "function";
+            else if (insn) kind = "interior";
+            else if (an.Covered(at)) kind = "data-or-operand";
+            else kind = "candidate";
+            if (an.Decode(at, in, ops)) {
+                ZydisFormatterFormatInstruction(&fmt, &in, ops, in.operand_count_visible, text, sizeof(text), at, nullptr);
+                if (kind == "candidate") {
+                    const auto offset = an.img.Offset(at);
+                    if (offset < 0 || uint64_t(offset) + in.length > an.img.file.size()) kind = "outside";
+                    else if (in.mnemonic == ZYDIS_MNEMONIC_INT3 ||
+                             (in.length == 2 && !an.img.file[offset] && !an.img.file[offset + 1])) kind = "possible-padding";
+                }
+                for (uint32_t i = 0; i < in.length && kind == "candidate"; ++i)
+                    if (uint64_t(at - section->va) + i >= std::min(section->rsize, section->vsize) ||
+                        !an.IsCode(at + i) || an.Covered(at + i)) kind = "overlap";
+            } else kind = "undecodable";
+        }
+        const char* flow = insn && insn->flow == Flow::CallIndirect ? "call" :
+                           insn && insn->flow == Flow::JmpIndirect ? "jmp" : "-";
+        std::cout << at << '\t' << kind << '\t' << flow << '\t' << text << '\t';
+        for (auto entry : entries) std::cout << entry << ' ';
+        std::cout << '\t';
+        if (auto jt = an.jump_tables.find(at); jt != an.jump_tables.end())
+            for (auto target : jt->second.targets)
+                if (target) std::cout << target << ' ';
+        std::cout << '\n';
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) try {
     std::vector<std::string> args;
     fs::path xdk_dir;
     fs::path symbols_out;
-    bool usage = false;
+    bool usage = false, diagnose = false;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--xdk")) {
             if (++i < argc) xdk_dir = argv[i];
             else usage = true;
+        } else if (!std::strcmp(argv[i], "--diagnose")) {
+            diagnose = true;
         } else if (!std::strcmp(argv[i], "--image-symbols-only")) {
             if (++i < argc) symbols_out = argv[i];
             else usage = true;
@@ -207,8 +303,8 @@ int main(int argc, char** argv) {
             args.push_back(argv[i]);
         }
     }
-    if (args.empty() || usage) {
-        std::fprintf(stderr, "usage: xbe_recomp <config.toml> [xbe override] [out override] [--xdk <SDK xdk folder>] [--image-symbols-only <dir>]\n");
+    if (args.empty() || usage || (diagnose && !symbols_out.empty())) {
+        std::fprintf(stderr, "usage: xbe_recomp <config.toml> [xbe override] [out override] [--xdk <SDK xdk folder>] [--image-symbols-only <dir>] [--diagnose]\n");
         return 1;
     }
     Config cfg;
@@ -243,7 +339,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%s: title %08X entry %08X kernel thunk %08X\n", xbe_path.filename().string().c_str(),
                  img.title_id, img.entry, img.kernel_thunk);
     if ((cfg.title && cfg.title != img.title_id) || (cfg.entry && cfg.entry != img.entry)) {
-        std::fprintf(stderr, "%s was written for title %08X entry %08X, not this image: delete it so build.bat writes a new one\n",
+        std::fprintf(stderr, "%s was written for title %08X entry %08X, not this image: regenerate it from the intended XBE\n",
                      args[0].c_str(), cfg.title, cfg.entry);
         return 1;
     }
@@ -251,7 +347,12 @@ int main(int argc, char** argv) {
     Analysis an(img, cfg);
     an.Run();
     if (!CheckOverrides(an)) return 1;
+    if (diagnose) return Diagnose(an);
     fs::create_directories(out_dir);
     CodeGen gen(an, out_dir);
     return gen.Run() ? 0 : 1;
+}
+ catch (const std::exception& e) {
+    std::fprintf(stderr, "xbe_recomp: %s\n", e.what());
+    return 1;
 }

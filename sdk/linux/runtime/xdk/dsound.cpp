@@ -110,6 +110,8 @@ struct Voice {
     // play region in bytes from data, loop region in bytes from the play region
     uint32_t data = 0, bytes = 0, loop_start = 0, loop_len = 0, play_start = 0, play_len = 0;
     uint32_t owned = 0;  // memory the library made for the buffer
+    struct Notification { uint32_t offset; ObjectRef event; };
+    std::vector<Notification> notifications;
     bool playing = false, looping = false, paused = false;
     bool sync = false;  // held until IDirectSound_SynchPlayback
     bool active = false, ending = false;  // stream: took a packet since it went quiet, quiet again once they run out
@@ -534,7 +536,8 @@ uint32_t ApplyEnvelopeDesc(Voice& v, uint32_t desc) {
 }
 
 uint32_t ApplyFilterDesc(Voice& v, uint32_t desc) {
-    if (!desc) return 0x80070057u;
+    if (!desc || desc > UINT32_MAX - 11 || !mem::IsCommitted(desc) || !mem::IsCommitted(desc + 11))
+        return 0x80070057u;
     const uint32_t mode = R32(desc + 0x00);
     if (mode == 0) {
         v.filter.active = false;
@@ -563,6 +566,28 @@ float StepSvf(Voice::Filter& flt, int ch, float in, float f_coeff) {
     return flt.low[ch];
 }
 
+void StopBuffer(Voice& v) {
+    if (!v.playing) return;
+    v.playing = false;
+    for (auto& n : v.notifications)
+        if (n.offset == UINT32_MAX) SetEvent(*n.event);
+}
+
+// Test the half-open interval consumed by this sample. A large pitch step
+// may cross the loop boundary. An event needs at most one set per step.
+void NotifyPlayback(Voice& v, double step) {
+    const double end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
+    const double start = FramesOf(v, v.loop_start);
+    for (auto& n : v.notifications) {
+        if (n.offset == UINT32_MAX || n.offset < v.play_start) continue;
+        const double point = FramesOf(v, n.offset - v.play_start);
+        if (point >= end) continue;
+        double distance = point - v.pos;
+        if (distance < 0 && v.looping && point >= start) distance += end - start;
+        if (distance >= 0 && distance < step) SetEvent(*n.event);
+    }
+}
+
 void Render(float* out, uint32_t frames) {
     std::memset(out, 0, frames * 2 * sizeof(float));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -577,7 +602,7 @@ void Render(float* out, uint32_t frames) {
         uint32_t base = v.data + v.play_start;
         const double base_step = double(v.freq ? v.freq : v.rate) / audio::kRate;
         double last_step = base_step;
-        uint32_t produced = 0;
+        double rendered_samples = 0;
         for (uint32_t i = 0; i < frames; i++) {
             const float multi_val = v.eg[0].active ? StepEnvelope(v.eg[0]) : 0.0f;
             const float amp_gain = v.eg[1].active ? StepEnvelope(v.eg[1]) : 1.0f;
@@ -585,7 +610,7 @@ void Render(float* out, uint32_t frames) {
                 if (v.stream) {
                     FinishStreamEnvelope(v);
                 } else {
-                    v.playing = false;
+                    StopBuffer(v);
                     v.pos = 0;
                 }
                 break;
@@ -622,7 +647,7 @@ void Render(float* out, uint32_t frames) {
                 uint32_t end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
                 if (f >= end) {
                     if (!v.looping || end <= start) {
-                        v.playing = false;
+                        StopBuffer(v);
                         v.pos = 0;
                         break;
                     }
@@ -650,18 +675,30 @@ void Render(float* out, uint32_t frames) {
             if (capture) { capture->source[i*2]=a; capture->source[i*2+1]=b; }
             out[i * 2] += a * g[0][0] + b * g[1][0];
             out[i * 2 + 1] += a * g[0][1] + b * g[1][1];
+            if (!v.notifications.empty()) NotifyPlayback(v, step);
             v.pos += step;
             last_step = step;
-            ++produced;
+            rendered_samples += step;
         }
-        if (!v.stream) {
-            v.rendered_since_start += produced * last_step;
+        if (v.stream) {
+            // Complete the last packet even when the pull ends exactly on its boundary.
+            CompletePlayedPackets(v);
+            if (v.packets.empty()) {
+                v.pos = 0;
+                if (v.ending) Deactivate(v);
+            }
+        } else {
+            if (v.playing && !v.looping && v.pos >= FramesOf(v, v.play_len)) {
+                StopBuffer(v);
+                v.pos = 0;
+            }
+            v.rendered_since_start += rendered_samples;
             const auto* pull = audio::current_pull;
             const uint32_t queued = pull ? pull->queued_frames + pull->generated_frames : 0;
-            const double ahead = std::min(v.rendered_since_start, (queued + produced) * last_step);
+            const double ahead = std::min(v.rendered_since_start, queued * last_step + rendered_samples);
             v.last_render_pos = v.clock_origin + v.rendered_since_start - ahead;
             v.last_render_span = ahead;
-            v.last_render_rate = v.freq ? v.freq : v.rate;
+            v.last_render_rate = last_step * audio::kRate;
             v.last_render_time = pull ? pull->time : now;
         }
         if (capture) capture->Write("voice-"+std::to_string(obj),capture->source.data());
@@ -695,8 +732,19 @@ int64_t NowMs() {
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-void Run(X86Context& ctx, const std::vector<Done>& done) {
-    for (const Done& d : done) CallGuest(ctx, d.callback, {d.context, d.packet_context, d.status});
+// A guest callback can flush or release a voice while its older notifications
+// are already in a pump snapshot. Keep the uncalled portion visible to FlushStream.
+thread_local std::vector<std::vector<Done>*> t_batches;
+
+void Run(X86Context& ctx, std::vector<Done>& done) {
+    if (done.empty()) return;
+    t_batches.push_back(&done);
+    struct PopBatch { ~PopBatch() { t_batches.pop_back(); } } pop;
+    for (Done& d : done) {
+        const auto fn = d.callback;
+        d.callback = 0; // claimed before entering guest code
+        if (fn) CallGuest(ctx, fn, {d.context, d.packet_context, d.status});
+    }
 }
 
 void Start() {
@@ -898,6 +946,7 @@ HLE_STDCALL(IDirectSound_SetOrientation, 8) {
 }
 HLE_STDCALL(DirectSoundDoWork, 0) {
     g_pumped = NowMs();
+    if (!t_batches.empty()) return 0; // do not overtake the current pump
     std::vector<Done> done;
     {
         std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -1000,9 +1049,14 @@ BUFFER(Release, 1) {
     mem::FreeSystem(obj);
     return 0;
 }
-BUFFER(Unlock, 5) { return 0; }
+BUFFER(Unlock, 5) {
+    // The guest writes directly to locked RAM, including reused ADPCM blocks.
+    v.block = -1;
+    return 0;
+}
 BUFFER(SetBufferData, 3) {
     g_stat_setdata++;
+    v.block = -1;
     if (a[1] == v.data && a[2] == v.bytes) return 0;
     // the library frees its own memory, and makes it again for a size with no data
     if (v.owned && v.owned != a[1]) {
@@ -1015,7 +1069,6 @@ BUFFER(SetBufferData, 3) {
     v.play_start = v.loop_start = 0;
     v.pos = 0;
     ResetPlaybackClock(v, std::chrono::steady_clock::now());
-    v.block = -1;
     return 0;
 }
 BUFFER(Play, 4) {
@@ -1046,7 +1099,7 @@ BUFFER(PlayEx, 4) {
 BUFFER(Stop, 1) {
     auto now = std::chrono::steady_clock::now();
     ResetPlaybackClock(v, now);
-    v.playing = false;
+    StopBuffer(v);
     return 0;
 }
 // (this, time low, time high, flags): DSBSTOPEX_ENVELOPE (bit 0) triggers release envelope.
@@ -1059,7 +1112,7 @@ BUFFER(StopEx, 4) {
     }
     auto now = std::chrono::steady_clock::now();
     ResetPlaybackClock(v, now);
-    v.playing = false;
+    StopBuffer(v);
     return 0;
 }
 // (this, mode): 1 pauses, 2 pauses until IDirectSound_SynchPlayback, 0 resumes.
@@ -1162,6 +1215,27 @@ BUFFER(SetPosition, 5) {
 }
 BUFFER(SetVelocity, 5) { return 0; }
 BUFFER(SetI3DL2Source, 3) { return 0; }
+// Keep the handler testable even when this image has no verified binding.
+#if HAS_IDirectSoundBuffer_SetNotificationPositions
+BUFFER(SetNotificationPositions, 3) {
+#else
+[[maybe_unused]] static uint32_t buf_SetNotificationPositions(Voice& v, const Args& a) {
+#endif
+    constexpr uint32_t invalid = 0x80070057u;
+    const uint32_t count = a[1], list = a[2];
+    if (count > 32 || (count && (!list || list > UINT32_MAX - (8 * count - 1)))) return invalid;
+    std::vector<Voice::Notification> next;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t p = list + 8 * i;
+        if (!mem::IsCommitted(p) || !mem::IsCommitted(p + 7)) return invalid;
+        uint32_t offset = R32(p);
+        auto event = FromHandle(R32(p + 4));
+        if ((offset != UINT32_MAX && offset >= v.bytes) || !event || event->type != ObjType::Event) return invalid;
+        next.push_back({offset, event});
+    }
+    v.notifications.swap(next);
+    return 0;
+}
 // (this, DS3DBUFFER, apply): position at +4, distances at +0x34 and +0x38, mode at +0x3C
 BUFFER(SetAllParameters, 3) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(R32(a[1] + 4 + i * 4));
@@ -1193,11 +1267,13 @@ BUFFER(SetFormat, 2) {
 // streams, the object carries the XDK's own vtable
 
 static uint32_t NewStream(uint32_t desc, uint32_t out) {
+    if (!desc || !out) return 0x80070057u;
     XDK_REQUIRE("dsound", XDK_KEY(CDirectSoundStream_Vtable), XDK_KEY(CDirectSoundStream_Vtable2),
                 XDK_DATA(DSound_StreamVtable), XDK_DATA(DSound_StreamVtable2));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Start();
     uint32_t obj = mem::AllocSystem(0x80);
+    if (!obj) return 0x8007000Eu;
     std::memset(HostPtr(obj), 0, 0x80);
     W32(obj + XDK_CDirectSoundStream_Vtable, kStreamVtable);
     W32(obj + XDK_CDirectSoundStream_Vtable2, kStreamVtable2);
@@ -1238,6 +1314,14 @@ HLE_STDCALL(DirectSoundCreateStream, 2) { return NewStream(a[0], a[1]); }
 
 // the stream's callbacks still queued and those of its flushed packets, in order, go to the calling thread
 static void FlushStream(Voice& v) {
+    for (auto* batch : t_batches) {
+        for (auto& d : *batch) {
+            if (d.voice != v.obj || !d.callback) continue;
+            t_flushed.push_back(d);
+            d.callback = 0;
+        }
+    }
+    if (!v.packets.empty()) v.packets.front().used = BytesOf(v, uint32_t(v.pos));
     for (auto& pk : v.packets) Complete(v, pk, kFlushed);
     v.packets.clear();
     v.pos = 0;
@@ -1264,6 +1348,8 @@ STREAM(Release, 1) {
     if (--v.refs > 0) return uint32_t(v.refs);
     FlushStream(v);
     uint32_t obj = v.obj;
+    // The address may be recycled from inside the release callbacks.
+    for (auto& d : t_flushed) d.voice = 0;
     g_voices.erase(obj);
     mem::FreeSystem(obj);
     return 0;
@@ -1291,6 +1377,7 @@ STREAM(Process, 3) {
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
     if (!v.active && v.eg[1].phase == Voice::Envelope::Done) ResetEnvelopeForPlay(v);
+    if (v.tag == 0x69) v.block = -1;  // packet storage can be recycled after completion
     v.packets.push_back(pk);
     v.active = true;
     v.ending = false;

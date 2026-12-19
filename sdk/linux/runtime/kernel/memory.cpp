@@ -257,6 +257,8 @@ uint32_t AllocateVirtual(uint32_t& base, uint32_t& size, uint32_t type, uint32_t
     if (!size) return 0xC000000D;  // STATUS_INVALID_PARAMETER
     bool reserve = type & kMemReserve;
     bool commit = type & kMemCommit;
+    if (!reserve && !commit) return 0xC000000D;
+    if (uint64_t(base) + size > kUserHigh) return 0xC0000017;
     if (!base && commit) reserve = true;
     if (reserve) {
         uint32_t sz = (size + 0xFFFF) & ~0xFFFFu;
@@ -305,6 +307,7 @@ uint32_t FreeVirtual(uint32_t& base, uint32_t& size, uint32_t type) {
         return 0;
     }
     uint32_t first = base & ~(kPage - 1);
+    if (uint64_t(base) + size > uint64_t(start) + r->size) return 0xC0000018;
     uint32_t end = size ? (base + size + kPage - 1) & ~(kPage - 1) : start + r->size;
     Decommit(first, end - first);
     for (uint32_t p = first; p < end; p += kPage) r->commit[(p - start) / kPage] = 0;
@@ -344,6 +347,7 @@ bool QueryVirtual(uint32_t addr, RegionInfo& out) {
 uint32_t AllocContiguous(uint32_t size, uint32_t lowest, uint32_t highest, uint32_t align) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     EnsureRanges();
+    if (size > kPhysicalSize) return 0;
     size = (size + kPage - 1) & ~(kPage - 1);
     if (!size) size = kPage;
     align = std::max<uint32_t>(align, kPage);
@@ -369,6 +373,7 @@ void FreeContiguous(uint32_t va) {
 uint32_t AllocSystem(uint32_t size, uint32_t align) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     EnsureRanges();
+    if (size > kSystemSize) return 0;
     size = (size + 15) & ~15u;
     if (!size) size = 16;
     uint32_t a = g_system.Alloc(size, std::max<uint32_t>(align, 16), kSystemBase, kSystemBase + kSystemSize - 1, false);

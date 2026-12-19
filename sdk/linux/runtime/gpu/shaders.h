@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gpu/state.h"
@@ -14,8 +15,8 @@ enum TexKind : uint8_t { kTexNone, kTex2D, kTex3D, kTexCube };
 struct TexInfo {
     uint8_t kind = kTexNone;
     uint8_t rect = 0;    // linear texture, coordinates in texels
-    uint8_t shadow = 0;  // depth texture: 1 D24, 2 D16
-    uint8_t flags = 0;   // kTexWide; bits 0 and 1 are a backend extension's
+    uint8_t shadow = 0;  // depth texture: 1 D24, 2 D16, 3 F16
+    uint8_t flags = 0;   // kTexWide; remaining bits belong to backend extensions
 };
 enum : uint8_t {
     kTexWide = 4,  // an upscaled target shrunk by the pass: each tap averaged over console texels
@@ -34,6 +35,7 @@ struct PixelKey {
     uint32_t proj = 0;       // fixed function: bit per stage sampled at coordinates divided by w
     uint32_t quad = 0;       // a screen quad: QuadHlsl
     uint32_t fade_overlay = 0;  // title opts in to feathered translucent overlay coverage
+    uint32_t wbuffer = 0;
     uint32_t smoothing = 0;  // which fragment coverage tests are required
     bool operator==(const PixelKey& o) const;
 };
@@ -49,7 +51,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]);
 // vertex program microcode to HLSL, regs is the bit mask of v registers the draw supplies
 // decode: VertexDecode per register, 4 bits each, for elements the input assembler hands over raw
 std::string VertexProgramHlsl(const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode = 0,
-                              PointShader point = PointShader::None);
+                              PointShader point = PointShader::None, std::string_view epilogue = {});
 // fixed function vertex state a shader is built for
 struct FixedKey {
     uint32_t light = 0;    // bit 0 lighting, 1 specular, 2 local viewer, 3 normalize, 4 range fog, D3DMCS from bit 8:
@@ -59,12 +61,13 @@ struct FixedKey {
 };
 FixedKey MakeFixedKey(const State& s);
 std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode = 0, const FixedKey& f = {},
-                            PointShader point = PointShader::None);
+                            PointShader point = PointShader::None, bool clipDepth = false);
 std::string PixelHlsl(const PixelKey& k);
 // a screen quad's vertex or pixel shader: texture coordinates as the quad was drawn, before its far edges were pulled out
 std::string QuadHlsl(std::string s);
 
 // HLSL a backend extension adds; the defaults write the console path
+struct TextureDesc;
 struct ShaderHooks {
     virtual ~ShaderHooks() = default;
     // the cbuffer line for DrawConstants::ext
@@ -75,8 +78,14 @@ struct ShaderHooks {
     virtual std::string ReadScale(const TexInfo&) const { return "1"; }
     // a cube sampled along dir at stage i, empty for a plain sample
     virtual std::string Cube(const TexInfo&, int, const std::string&) const { return {}; }
+    // Per-draw specialization of Fetched for ordinary guest textures.
+    // All bits except kTexWide enter the pixel shader cache key via TexInfo::flags.
+    virtual uint8_t TextureFlags(const State&, int, const TextureDesc&) const { return 0; }
     // after stage i's fetch
     virtual std::string Fetched(const TexInfo&, int) const { return {}; }
+    // Optional title code before programmable vertex outputs are packed. Use static storage.
+    virtual std::string_view VertexEpilogue(const State&, const PixelKey&) const { return {}; }
+    virtual bool ClampFarDepth(const State&) const { return false; }
     virtual bool FadeOverlay(const State&, const PixelKey&) const { return false; }
     // outc to the target, after the alpha test
     virtual std::string Output() const;
@@ -105,7 +114,9 @@ struct DrawConstants {
     float amb[4];        // D3DRS_AMBIENT
     float lt[8][7][4];   // per light: diffuse, specular, ambient, position range, direction falloff, attenuation, cos theta/2 phi/2
     float uvrect[4][4];  // per stage: the draw's texcoord rect inset by half a texel (min xy, max xy), all zero when unused
+    float clipZ[4];      // projection Z row before viewport depth mapping
     float point[4];      // register size and programmable size selection, declared for point shaders only
     float coverage[4];   // inverse sample grid scale xy, guest horizontal origin, raw mask bits
+    float wParams[4];   // W scale, origin, constant and slope offsets
 };
 }  // namespace gpu

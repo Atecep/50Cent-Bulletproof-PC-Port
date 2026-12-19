@@ -25,4 +25,4 @@ struct PortableGuestImage {
 
 using PortableGuestBind = bool(uint32_t, const PortableGuestServices*, PortableGuestImage*);
 using PortableGuestProbe = bool(void (*)());
-inline constexpr uint32_t kPortableGuestAbi = 1;
+inline constexpr uint32_t kPortableGuestAbi = 2;

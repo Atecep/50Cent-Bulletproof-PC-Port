@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #endif
 
 #include "kernel/disc.h"
+#include "kernel/dvd_scsi.h"
 #include "kernel/kernel.h"
 #include "kernel/exports.h"
 
@@ -105,6 +107,7 @@ struct File : Object {
     const Disc::Entry* entry = nullptr;  // on the disc image instead of a host path
     bool dir = false;
     uint64_t pos = 0;
+    uint32_t mode = 0;
     std::vector<fs::directory_entry> entries;
     std::vector<const Disc::Entry*> disc_entries;
     size_t next = 0;
@@ -113,7 +116,7 @@ struct File : Object {
     ObjectRef completion_port;       // NtSetInformationFile FileCompletionInformation, null when unassociated
     uint32_t completion_key = 0;
     std::mutex io;  // threads sharing a handle: seek and transfer stay together
-    File() : Object(ObjType::File) {}
+    explicit File(uint32_t options = 0x20) : Object(ObjType::File), mode(options & 0x3e) {}
     ~File() override {
         if (fp) std::fclose(fp);
         if (delete_on_close) {
@@ -200,11 +203,11 @@ bool WildMatch(const std::string& pat, const std::string& s) {
 namespace {
 
 // past 2 GB a long offset wraps on Windows
-void Seek(FILE* fp, uint64_t pos) {
+bool Seek(FILE* fp, uint64_t pos) {
 #ifdef _WIN32
-    _fseeki64(fp, int64_t(pos), SEEK_SET);
+    return _fseeki64(fp, int64_t(pos), SEEK_SET) == 0;
 #else
-    fseeko(fp, off_t(pos), SEEK_SET);
+    return fseeko(fp, off_t(pos), SEEK_SET) == 0;
 #endif
 }
 
@@ -223,12 +226,6 @@ std::shared_ptr<File> FileFromHandle(uint32_t h) {
 std::string ObjectName(uint32_t attrs, uint32_t* root = nullptr) {
     if (root) *root = R32(attrs);
     return ReadAnsiString(R32(attrs + 4));
-}
-
-void Complete(uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb) {
-    if (event)
-        if (ObjectRef e = FromHandle(event)) SetEvent(*e);
-    if (apc && Current()) QueueApc(*Current(), apc, apc_ctx, iosb, 0);
 }
 
 }  // namespace
@@ -252,7 +249,7 @@ std::string ReadCString(uint32_t va, size_t max) {
     return s;
 }
 
-void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
+void MountDefaults(const std::string& game_dir, const std::string& data_dir, uint32_t title_id) {
     std::lock_guard<std::mutex> lock(g_links_lock);
     fs::path d = data_dir;
     g_devices[kCdRom] = game_dir;
@@ -266,6 +263,19 @@ void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
         fs::create_directories(v, ec);
     }
     g_links["\\??\\D:"] = "\\Device\\CdRom0";
+    for (auto [drive, folder] : {std::pair{"\\??\\T:", "TDATA"}, std::pair{"\\??\\U:", "UDATA"}}) {
+        g_links.erase(drive);
+        if (!title_id) continue;
+        char id[9];
+        std::snprintf(id, sizeof(id), "%08X", title_id);
+        std::error_code ec;
+        fs::create_directories(d / "E" / folder / id, ec);
+        if (ec) {
+            LOGW("files: cannot mount %s for title %s: %s", drive, id, ec.message().c_str());
+        } else {
+            g_links[drive] = std::string("\\Device\\Harddisk0\\Partition1\\") + folder + "\\" + id;
+        }
+    }
     const Disc* disc = MountedDisc();
     LOGI("files: D: is %s, hard disk under %s", disc ? disc->Path().string().c_str() : game_dir.c_str(), data_dir.c_str());
 }
@@ -354,7 +364,7 @@ uint32_t OpenOnDisc(const Disc::Entry* e, const std::string& name, uint32_t hand
         IoStatus(iosb, kFileIsADirectory, 0);
         return kFileIsADirectory;
     }
-    auto f = std::make_shared<File>();
+    auto f = std::make_shared<File>(options);
     f->xbox = Normalize(name);
     f->entry = e;
     f->dir = e->dir;
@@ -417,7 +427,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
             IoStatus(iosb, kFileIsADirectory, 0);
             return kFileIsADirectory;
         }
-        auto f = std::make_shared<File>();
+        auto f = std::make_shared<File>(options);
         f->host = host;
         f->xbox = Normalize(name);
         f->dir = true;
@@ -475,7 +485,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
         IoStatus(iosb, kAccessDenied, 0);
         return kAccessDenied;
     }
-    auto f = std::make_shared<File>();
+    auto f = std::make_shared<File>(options);
     f->host = host;
     f->xbox = Normalize(name);
     f->fp = fp;
@@ -500,7 +510,7 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
         IoStatus(iosb, kObjectNameNotFound, 5);
         return host.empty() ? kObjectPathNotFound : kObjectNameNotFound;
     }
-    auto f = std::make_shared<File>();
+    auto f = std::make_shared<File>(options);
     f->host = host;
     f->xbox = Normalize(name);
     f->dir = fs::is_directory(host, ec);
@@ -509,7 +519,6 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
         if (!f->fp) f->fp = OpenHostFile(host, "rb");
         if (!f->fp) return kAccessDenied;
     }
-    (void)options;
     W32(handle_out, NewHandle(f));
     IoStatus(iosb, kSuccess, 1);
     return kSuccess;
@@ -517,32 +526,49 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
 
 // I/O completes before the call returns: the status block is written, then the file object, the event and the
 // APC are signalled (GetOverlappedResult without an event waits on the file handle)
-static uint32_t Finish(File& f, uint32_t status, uint32_t n, uint32_t event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb) {
+static uint32_t Finish(File& f, uint32_t status, uint32_t n, const ObjectRef& event, uint32_t apc, uint32_t apc_ctx, uint32_t iosb) {
     IoStatus(iosb, status, n);
     SetEvent(f);
-    Complete(event, apc, apc_ctx, iosb);
+    if (event) SetEvent(*event);
+    if (apc && Current()) QueueApc(*Current(), apc, apc_ctx, iosb, 0);
     // a file bound to a completion port posts its packet at completion; transfers never pend here, so the packet
     // is queued synchronously, and an APC routine (which NT forbids beside a port) suppresses the post
     if (f.completion_port && !apc) PostIoCompletion(f.completion_port, f.completion_key, apc_ctx, status, n);
     return status;
 }
 
-static uint64_t Offset(File& f, uint32_t off) {
-    int64_t o = off ? int64_t(R64(off)) : -1;
-    return o >= 0 ? uint64_t(o) : f.pos;
-}
-
 // pages is the FILE_SEGMENT_ELEMENT array for scatter and gather, 0 for one buffer
 static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
-    uint32_t h = a[0], event = a[1], apc = a[2], apc_ctx = a[3], iosb = a[4], buf = a[5], len = a[6], off = a[7];
+    uint32_t h = a[0], event_handle = a[1], apc = a[2], apc_ctx = a[3], iosb = a[4], buf = a[5], len = a[6], off = a[7];
     auto f = FileFromHandle(h);
     if (!f) return kInvalidHandle;
     std::lock_guard<std::mutex> lock(f->io);
     if (!f->fp && !f->entry) return kInvalidHandle;
     if (write && f->entry) return kAccessDenied;
+    ObjectRef event = event_handle ? FromHandle(event_handle) : nullptr;
+    if (event_handle && !event) return kInvalidHandle;
+    if (event && event->type != ObjType::Event) return kObjectTypeMismatch;
+    constexpr int64_t current = -2, append = -1;
+    const int64_t offset = off ? int64_t(R64(off)) : current;
+    if (offset < current || (offset == append && !write)) return kInvalidParameter;
+    // Keep the existing sequential extension for implicit async transfers.
+    const bool advance = offset == current || (f->mode & 0x30);
+    uint64_t pos = offset == current ? f->pos : uint64_t(offset);
     ResetEvent(*f);
-    uint64_t pos = Offset(*f, off);
-    if (f->fp) Seek(f->fp, pos);
+    if (event) ResetEvent(*event);
+    constexpr uint32_t io_error = 0xC0000185;
+    if (f->fp) {
+        std::clearerr(f->fp);
+        if (offset == append) {
+#ifdef _WIN32
+            const auto end = _fseeki64(f->fp, 0, SEEK_END) ? -1 : _ftelli64(f->fp);
+#else
+            const auto end = fseeko(f->fp, 0, SEEK_END) ? -1 : ftello(f->fp);
+#endif
+            if (end < 0) return Finish(*f, io_error, 0, event, apc, apc_ctx, iosb);
+            pos = uint64_t(end);
+        } else if (!Seek(f->fp, pos)) return Finish(*f, io_error, 0, event, apc, apc_ctx, iosb);
+    }
     uint32_t n = 0;
     while (n < len) {
         uint32_t at = pages ? R32(pages + n / 0x1000 * 8) + n % 0x1000 : buf + n;
@@ -553,7 +579,9 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
         n += uint32_t(done);
         if (done < chunk) break;
     }
-    f->pos = pos + n;
+    if (advance && n) f->pos = pos + n;
+    if (!write && f->fp && std::ferror(f->fp))
+        return Finish(*f, io_error, n, event, apc, apc_ctx, iosb);
     if (write && n < len) return Finish(*f, 0xC000007F, n, event, apc, apc_ctx, iosb);  // disk full
     if (!write && len && !n) return Finish(*f, kEndOfFile, 0, event, apc, apc_ctx, iosb);
     return Finish(*f, kSuccess, n, event, apc, apc_ctx, iosb);
@@ -571,6 +599,7 @@ KERNEL_EXPORT(211, NtQueryInformationFile, 5) {
     if (!f) return kInvalidHandle;
     std::lock_guard<std::mutex> lock(f->io);
     std::error_code ec;
+    if ((cls == 14 && len < 8) || (cls == 22 && len < 4)) return kInvalidParameter;
     uint64_t size = f->dir ? 0 : f->entry ? f->entry->size : fs::file_size(f->host, ec);
     if (f->fp) {
         std::fflush(f->fp);
@@ -602,6 +631,9 @@ KERNEL_EXPORT(211, NtQueryInformationFile, 5) {
             IoStatus(iosb, kSuccess, 0x38);
             return kSuccess;
         case 22:  // FileModeInformation
+            W32(out, f->mode);
+            IoStatus(iosb, kSuccess, 4);
+            return kSuccess;
         case 16:
             IoStatus(iosb, kSuccess, 4);
             return kSuccess;
@@ -620,6 +652,7 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
     std::error_code ec;
     switch (cls) {
         case 14:  // position
+            if (len < 8 || int64_t(R64(in)) < 0) return kInvalidParameter;
             f->pos = R64(in);
             break;
         case 19:  // allocation: only a size below the end of file cuts it
@@ -738,6 +771,11 @@ KERNEL_EXPORT(207, NtQueryDirectoryFile, 10) {
         LOG_FIRST(8, "NtQueryDirectoryFile: class %u", cls);
         return kInvalidParameter;
     }
+    ObjectRef completion = event ? FromHandle(event) : nullptr;
+    if (event && !completion) return kInvalidHandle;
+    if (completion && completion->type != ObjType::Event) return kObjectTypeMismatch;
+    ResetEvent(*f);
+    if (completion) ResetEvent(*completion);
     std::string pat = "*";
     if (mask) {
         pat = ReadAnsiString(mask);
@@ -760,14 +798,13 @@ KERNEL_EXPORT(207, NtQueryDirectoryFile, 10) {
     }
     if (f->next >= (f->entry ? f->disc_entries.size() : f->entries.size())) {
         uint32_t status = f->next == 0 ? kNoSuchFile : kNoMoreFiles;
-        IoStatus(iosb, status, 0);
-        Complete(event, apc, apc_ctx, iosb);
-        return status;
+        return Finish(*f, status, 0, completion, apc, apc_ctx, iosb);
     }
-    size_t i = f->next++;
+    size_t i = f->next;
     std::string fname = f->entry ? f->disc_entries[i]->name : f->entries[i].path().filename().string();
     uint32_t need = 0x40 + uint32_t(fname.size());
-    if (len < need) return kBufferTooSmall;
+    if (len < need) return Finish(*f, kBufferTooSmall, 0, completion, apc, apc_ctx, iosb);
+    ++f->next;
     std::memset(HostPtr(out), 0, need);
     // times, sizes and attributes sit at the same place
     if (f->entry) FillNetworkInfo(out + 8, *f->disc_entries[i]);
@@ -779,9 +816,7 @@ KERNEL_EXPORT(207, NtQueryDirectoryFile, 10) {
     W64(out + 0x30, alloc);
     W32(out + 0x3C, uint32_t(fname.size()));
     std::memcpy(HostPtr(out + 0x40), fname.data(), fname.size());
-    IoStatus(iosb, kSuccess, need);
-    Complete(event, apc, apc_ctx, iosb);
-    return kSuccess;
+    return Finish(*f, kSuccess, need, completion, apc, apc_ctx, iosb);
 }
 
 KERNEL_EXPORT(210, NtQueryFullAttributesFile, 2) {
@@ -805,12 +840,12 @@ KERNEL_EXPORT(195, NtDeleteFile, 1) {
 }
 
 KERNEL_EXPORT(198, NtFlushBuffersFile, 2) {
-    if (auto f = FileFromHandle(a[0])) {
-        std::lock_guard<std::mutex> lock(f->io);
-        if (f->fp) std::fflush(f->fp);
-    }
-    IoStatus(a[1], kSuccess, 0);
-    return kSuccess;
+    auto f = FileFromHandle(a[0]);
+    if (!f) return kInvalidHandle;
+    std::lock_guard<std::mutex> lock(f->io);
+    const uint32_t status = f->fp && std::fflush(f->fp) != 0 ? 0xC0000185u : kSuccess;
+    IoStatus(a[1], status, 0);
+    return status;
 }
 
 KERNEL_EXPORT(200, NtFsControlFile, 10) {
@@ -818,9 +853,104 @@ KERNEL_EXPORT(200, NtFsControlFile, 10) {
     return kSuccess;
 }
 
+namespace {
+
+bool GuestBuffer(uint32_t address, uint32_t size) {
+    if (!size) return true;
+    const uint64_t end = uint64_t(address) + size - 1;
+    if (!address || end > UINT32_MAX) return false;
+    for (uint64_t page = address & ~(mem::kPage - 1); page <= end; page += mem::kPage)
+        if (!mem::IsCommitted(uint32_t(page))) return false;
+    return true;
+}
+
+uint32_t DvdPassThrough(const Args& a) {
+    constexpr uint32_t headerSize = 0x2c;
+    constexpr uint32_t invalidDeviceRequest = 0xc0000010;
+    const uint32_t iosb = a[4], input = a[6], inputSize = a[7], output = a[8], outputSize = a[9];
+    if (iosb && !GuestBuffer(iosb, 8)) return kInvalidParameter;
+    const auto file = FileFromHandle(a[0]);
+    if (!file) {
+        IoStatus(iosb, kInvalidHandle, 0);
+        return kInvalidHandle;
+    }
+    std::lock_guard<std::mutex> lock(file->io);
+    const auto event = a[1] ? FromHandle(a[1]) : nullptr;
+    if (a[1] && !event) return kInvalidHandle;
+    if (event && event->type != ObjType::Event) return kObjectTypeMismatch;
+    ResetEvent(*file);
+    if (event) ResetEvent(*event);
+    auto complete = [&](uint32_t status, uint32_t bytes = 0) {
+        return Finish(*file, status, bytes, event, a[2], a[3], iosb);
+    };
+    const Disc* disc = MountedDisc();
+    if (!disc || file->entry != disc->Find(std::vector<std::string>{}))
+        return complete(invalidDeviceRequest);
+
+    // Xbox uses the 32-bit wire format, with a guest VA for the direct data buffer.
+    // Some callers omit the output header and use their input request in place.
+    if (inputSize < headerSize || (output && outputSize < headerSize))
+        return complete(kBufferTooSmall);
+    if ((!output && outputSize) || !GuestBuffer(input, headerSize))
+        return complete(kInvalidParameter);
+    const uint32_t reply = output ? output : input;
+    const uint32_t replySize = output ? outputSize : inputSize;
+    if (!GuestBuffer(reply, headerSize)) return complete(kInvalidParameter);
+
+    std::array<uint8_t, headerSize> header;
+    std::memcpy(header.data(), HostPtr(input), headerSize);
+    // Retail Xbox callers can leave CdbLength zero for fixed-length commands.
+    // Infer it from the opcode group in that case, never from unused request bytes.
+    constexpr std::array<uint8_t, 8> cdbLengths{6, 10, 10, 0, 16, 12, 0, 0};
+    const uint8_t cdbLength = header[6] ? header[6] : cdbLengths[header[0x1c] >> 5];
+    if (R16(input) != headerSize || !cdbLength || cdbLength > 16 || header[8] > 2)
+        return complete(kInvalidParameter);
+    const uint32_t capacity = R32(input + 0x0c);
+    const uint32_t data = R32(input + 0x14);
+    const uint32_t senseOffset = R32(input + 0x18);
+    const uint32_t senseCapacity = header[7];
+    if (senseCapacity && (senseOffset < headerSize || senseOffset > inputSize ||
+                         senseCapacity > inputSize - senseOffset || senseOffset > replySize ||
+                         senseCapacity > replySize - senseOffset))
+        return complete(kBufferTooSmall);
+    if ((senseCapacity && !GuestBuffer(reply, senseOffset + senseCapacity)) ||
+        (capacity && (header[8] == 2 || !GuestBuffer(data, capacity))))
+        return complete(kInvalidParameter);
+
+    const auto result = dvd::Execute(std::span(header).subspan(0x1c, cdbLength), header[8]);
+    const uint32_t transferred = std::min(capacity, result.size);
+    const uint32_t senseBytes = result.asc ? std::min(senseCapacity, 18u) : 0;
+    if (transferred) std::memcpy(HostPtr(data), result.data.data(), transferred);
+    std::memcpy(HostPtr(reply), header.data(), headerSize);
+    G<uint8_t>(reply + 2) = result.asc ? 2 : 0;  // SCSI CHECK CONDITION or GOOD
+    G<uint8_t>(reply + 7) = uint8_t(senseBytes);
+    W32(reply + 0x0c, transferred);
+    if (result.asc) {
+        const uint8_t opcode = header[0x1c];
+        const uint8_t page = header[0x1e] & 0x3f;
+        if (opcode == 0x5a && page == 0x3e) {
+            // The sector image provides filesystem data, not the live DVD-X2 security state.
+            static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+            if (!reported.test_and_set(std::memory_order_relaxed))
+                LOGW("dvd: DVD-X2 security page 3E unavailable for the mounted sector image "
+                     "(CHECK CONDITION, ASC %02X)", result.asc);
+        } else {
+            LOGW("dvd: SCSI opcode %02X, page %02X: CHECK CONDITION (ASC %02X)", opcode, page, result.asc);
+        }
+        if (senseBytes) {
+            const std::array<uint8_t, 18> sense{0x70, 0, 5, 0, 0, 0, 0, 10, 0, 0, 0, 0, result.asc};
+            std::memcpy(HostPtr(reply + senseOffset), sense.data(), senseBytes);
+        }
+    }
+    return complete(kSuccess, senseBytes ? senseOffset + senseBytes : (output ? headerSize : 0));
+}
+
+}  // namespace
+
 KERNEL_EXPORT(196, NtDeviceIoControlFile, 10) {
     uint32_t iosb = a[4], code = a[5], out = a[8], out_len = a[9];
     LOG_FIRST(16, "NtDeviceIoControlFile: code %08X", code);
+    if (code == 0x0004d014) return DvdPassThrough(a);
     if (out && out_len) std::memset(HostPtr(out), 0, out_len);
     if (code == 0x70000 && out_len >= 0x18) {  // IOCTL_DISK_GET_DRIVE_GEOMETRY
         W64(out, 1000);

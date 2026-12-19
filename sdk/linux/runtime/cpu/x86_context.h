@@ -24,6 +24,12 @@ struct alignas(64) X86Context {
     uint32_t thread_handle;
     uint32_t last_icall;
     void* host;
+
+    uint32_t fpuIp, fpuData;
+    uint16_t fpuCs, fpuDs, fpuOpcode;
+    uint8_t fpuOccupied, fpuRawValid;
+    uint8_t fpuRaw[8][10];
+    double fpuSnapshot[8];
 };
 
 using X86Func = void(X86Context& __restrict ctx, uint8_t* base);

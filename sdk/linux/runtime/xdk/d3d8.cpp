@@ -17,6 +17,7 @@
 #include "app/platform.h"  // app::HostAspect (Linux Hor+ widening)
 #endif
 #include "core/diag.h"
+#include "core/input.h"
 #include "core/video_trace.h"
 #include "core/vblank.h"
 #include "gpu/backend.h"
@@ -109,8 +110,10 @@ constexpr uint32_t kStageStates = XDK_TextureState_Stage, kStreamSize = XDK_Stre
 // blocks they write (gpu::State::Mark). The render thread's recorder compares only marked blocks with what it sent,
 // so a write that did not mark would never reach the renderer.
 gpu::State g_state_data;
+push::ClearRegisters g_clear_registers;
 const gpu::State& g_state = g_state_data;
 std::array<uint32_t, 4> g_device_textures{};
+std::array<uint32_t, 4> g_device_palettes{};
 uint32_t g_device_rt = 0, g_device_zs = 0;
 
 // field = v, marked
@@ -188,6 +191,7 @@ void Release(X86Context& ctx, uint32_t res) {
 void Walk(uint32_t end);
 bool GraphicsPointMethod(uint32_t method, uint32_t value, bool insidePrimitive);
 bool GraphicsOutputMethod(uint32_t method, uint32_t value);
+bool GraphicsTestMethod(uint32_t method, uint32_t value);
 
 // Hardware commands a caller still pushes go to a scratch buffer, rewound at every request once Walk has read it
 uint32_t ScratchPush(uint32_t bytes = 0) {
@@ -248,6 +252,7 @@ void SyncDeferred() {
 
 float ZScale(const gpu::Surface& zs) {
     uint32_t f = zs.header ? (zs.format >> 8) & 0xFF : 0x2E;
+    if (f == 0x2D || f == 0x31) return gpu::kF16Max;
     return f == 0x2C || f == 0x30 ? 65535.0f : 16777215.0f;
 }
 
@@ -422,6 +427,18 @@ void UpdateRasterDomain() {
 void SetComplex(uint32_t rs, uint32_t v) {
     Set(g_state.rs[rs], v);
     W32(kRenderState + rs * 4, v);
+    if (rs == gpu::kRsZEnable) {
+        auto& control = g_state.simple[0x290 / 4];
+        Set(control, (control & ~0x10000u) | (v == 2 ? 0x10000u : 0u));
+        Set(g_state.simple[0x30C / 4], uint32_t(v != 0));
+    }
+    if (rs == gpu::kRsCullMode || rs == gpu::kRsFrontFace) {
+        const auto winding = g_state.rs[gpu::kRsCullMode];
+        const auto front = g_state.rs[gpu::kRsFrontFace] == 0x901 ? 0x901u : 0x900u;
+        Set(g_state.simple[0x308 / 4], uint32_t(winding != 0));
+        Set(g_state.simple[0x39C / 4], winding == 0x408 ? 0x408u : winding == front ? 0x404u : 0x405u);
+        Set(g_state.simple[0x3A0 / 4], front);
+    }
     if (rs == gpu::kRsLogicOp)
         Set(g_state.simple[gpu::kMLogicOpEnable >> 2], 0u);
     if (rs == gpu::kRsMultiSampleMask) {
@@ -540,20 +557,26 @@ void SetupPresentation(X86Context& ctx, uint32_t w, uint32_t h, uint32_t fmt, ui
     }
     if (!g_backend) {
         g_backend = gpu::CreateBackend();
-        if (!g_backend->Init(w, h)) LOGE("d3d: renderer init failed");
+        if (!g_backend->Init(w, h)) {
+            LOGE("d3d: renderer init failed");
+            kernel::Shutdown(1);
+        }
         g_frame_widened = g_backend->WidensFrame();
         if (kRenderThread) g_backend = gpu::CreateThreadedBackend(std::move(g_backend));
     }
     // CreateDevice starts from a clean slate; Reset (like the guest body, which only
     // recreates the surfaces, re-points the target and clears) keeps the bound
     // shaders, streams and textures, so only the targets and viewport move.
-    if (fresh) g_state_data = gpu::State{};  // every block marked
+    if (fresh) {
+        g_state_data = gpu::State{};  // every block marked
+        g_clear_registers = {};
+    }
     Set(g_state.viewport, {0, 0, w, h, 0.0f, 1.0f});
     SetDev(kDevRenderTarget, g_buffers[1]);
     SetDev(kDevDepth, g_depth);
     SetDev(kDevBackBuffer, g_buffers[1]);
     SetDev(kDevFrontBuffer, g_buffers[1]);
-    float one = 1.0f, zs = g_depth && (R32(g_depth + 12) >> 8 & 0xFF) == 0x30 ? 65535.0f : 16777215.0f;
+    float one = 1.0f, zs = ZScale(SurfaceOf(g_depth));
     std::memcpy(HostPtr(kDevice + kDevZScale), &zs, 4);
     // fields the library's init sets that inlined library code and the default states read
     if (XDK_CDevice_AutoDepth != xdk::kUnknown) SetDev(XDK_CDevice_AutoDepth, g_depth);
@@ -608,6 +631,8 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     std::memset(HostPtr(kDevice), 0, XDK_CDevice_Size);
     g_device_textures.fill(0);
     Set(g_state.textures, g_device_textures);
+    g_device_palettes.fill(0);
+    Set(g_state.palettes, g_device_palettes);
     if (XDK_CDevice_RefCount != 0xFFFFFFFFu) W32(kDevice + XDK_CDevice_RefCount, 1);
     W32(kDevicePtr, kDevice);
     ScratchPush();
@@ -864,6 +889,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     const auto locked = traceRender ? video_trace::Now() : 0;
     Walk(Dev(kDevPush));
     g_presents++;
+    input::AdvanceFrame();
     LOG_FIRST(8, "d3d: Swap %u", g_presents.load());
     // the kept display is shown until the title presents its own
     kernel::SetSavedDataAddress(0);
@@ -974,15 +1000,21 @@ HLE_STDCALL(D3DDevice_SetScreenSpaceOffset, 2) {
     return 0;
 }
 
-// render states
+// Render states. An inlined draw can still be queued in the scratch push
+// buffer when the title restores its previous blend, depth and texture states.
+// Consume it before changing either the GPU state or the deferred guest table.
 
 HLE_FASTCALL(D3DDevice_SetRenderState_Simple, 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_walk) Walk(Dev(kDevPush));
     uint32_t method = a[0] & 0x1FFC, value = a[1];
-    if (!GraphicsPointMethod(method, value, false) && !GraphicsOutputMethod(method, value)) Set(g_state.simple[method >> 2], value);
+    if (!GraphicsPointMethod(method, value, false) && !GraphicsOutputMethod(method, value) && !GraphicsTestMethod(method, value)) Set(g_state.simple[method >> 2], value);
     return 0;
 }
 
 HLE_STDCALL(D3DDevice_SetRenderStateNotInline, 2) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_walk) Walk(Dev(kDevPush));
     uint32_t rs = a[0], v = a[1];
     if (rs < gpu::kRsDeferredFirst) {
         uint32_t method = R32(kSimpleEncode + rs * 4) & 0x1FFC;
@@ -1055,6 +1087,8 @@ HLE_STDCALL(D3DDevice_SetTextureState_ColorKeyColor, 2) {
     return 0;
 }
 HLE_STDCALL(D3DDevice_SetTextureStageStateNotInline, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_walk) Walk(Dev(kDevPush));
     uint32_t stage = a[0] & 3, type = a[1], v = a[2];
     if (type < gpu::kTssCount) {
         Set(g_state.tss[stage][type], v);
@@ -1120,6 +1154,7 @@ HLE_STDCALL(D3DDevice_SetPalette, 2) {
     uint32_t old = Dev(kDevPalettes + stage * 4);
     AddRef(ctx, pal);
     SetDev(kDevPalettes + stage * 4, pal);
+    g_device_palettes[stage] = pal;
     Release(ctx, old);
     Set(g_state.palettes[stage], pal);
     return 0;
@@ -1511,14 +1546,21 @@ static void SubmitDraw(uint32_t primitive, uint32_t start, uint32_t count, const
         Refresh(&transforms[16], guest + 2 * matrix_size, 4 * matrix_size);
         Refresh(&transforms[256], guest + 6 * matrix_size, matrix_size);
     }
-    // Inline SetTexture updates the device directly. Only replace the effective
-    // binding when the device binding changes, so SwitchTexture and push-buffer
-    // texture overrides remain active across draws.
+    // Inlined setters update the device directly. An unchanged device binding
+    // leaves effective bindings set by SwitchTexture and runtime extensions intact.
     for (uint32_t stage = 0; stage < g_device_textures.size(); ++stage) {
         const uint32_t guest_texture = Dev(kDevTextures + stage * 4);
-        if (guest_texture == g_device_textures[stage]) continue;
-        g_device_textures[stage] = guest_texture;
-        Set(g_state.textures[stage], guest_texture);
+        if (guest_texture != g_device_textures[stage]) {
+            g_device_textures[stage] = guest_texture;
+            Set(g_state.textures[stage], guest_texture);
+        }
+        if constexpr (kDevPalettes != xdk::kUnknown) {
+            const uint32_t guest_palette = Dev(kDevPalettes + stage * 4);
+            if (guest_palette != g_device_palettes[stage]) {
+                g_device_palettes[stage] = guest_palette;
+                Set(g_state.palettes[stage], guest_palette);
+            }
+        }
     }
     g_backend->Draw(g_state, primitive, start, count, indices);
 }
@@ -1718,6 +1760,44 @@ bool GraphicsPointMethod(uint32_t method, uint32_t value, bool insidePrimitive) 
     }
 }
 
+// The raw method uses an inclusive rectangle independent of draw clipping.
+bool GraphicsClearMethod(uint32_t method, uint32_t value) {
+    if (g_clear_registers.Write(method, value)) return true;
+    if (method != push::kClearSurface) return false;
+    if (!g_backend) return true;
+    SyncTargetsFromGuest();
+    uint32_t flags = value & (gpu::kClearTarget | gpu::kClearZ | gpu::kClearStencil);
+    float depth = 0;
+    uint32_t stencil = 0;
+    if (flags & (gpu::kClearZ | gpu::kClearStencil)) {
+        gpu::TextureDesc storage{};
+        gpu::DescribeSurface(g_state.zs, storage);
+        switch (storage.format) {
+            case 0x2D: case 0x31:
+                depth = gpu::NormalizedF16(uint16_t(g_clear_registers.zStencil));
+                flags &= ~gpu::kClearStencil;
+                break;
+            case 0x2C: case 0x30:
+                depth = float(g_clear_registers.zStencil & 0xFFFF) / 65535.0f;
+                flags &= ~gpu::kClearStencil;
+                break;
+            case 0x2A: case 0x2E:
+                depth = float(g_clear_registers.zStencil >> 8) / 16777215.0f;
+                stencil = g_clear_registers.zStencil & 0xFF;
+                break;
+            default:
+                LOG_FIRST(4, "d3d: raw clear of depth format %02X is unsupported", storage.format);
+                flags &= ~(gpu::kClearZ | gpu::kClearStencil);
+                break;
+        }
+    }
+    if (!flags) return true;
+    const auto rect = g_clear_registers.Rect();
+    const auto* bytes = g_clear_registers.HasRect() ? reinterpret_cast<const uint8_t*>(rect.data()) : nullptr;
+    g_backend->Clear(g_state, bytes ? 1u : 0u, bytes, flags, g_clear_registers.color, depth, stencil);
+    return true;
+}
+
 bool GraphicsOutputMethod(uint32_t method, uint32_t value) {
     switch (method) {
         case gpu::kMLogicOpEnable:
@@ -1739,13 +1819,40 @@ bool GraphicsOutputMethod(uint32_t method, uint32_t value) {
 
 bool GraphicsTestMethod(uint32_t method, uint32_t value) {
     switch (method) {
-        case 0x30C: Set(g_state.rs[gpu::kRsZEnable], value & 1); return true;
+        case 0x290: // CONTROL0 selects W independently of DEPTH_TEST_ENABLE.
+        case 0x30C:
+            Set(g_state.simple[method >> 2], value);
+            Set(g_state.rs[gpu::kRsZEnable], (g_state.simple[0x30C / 4] & 1) ?
+                (g_state.simple[0x290 / 4] & 0x10000 ? 2u : 1u) : 0u);
+            return true;
+        case 0x308:
+        case 0x39C:
+        case 0x3A0: {
+            Set(g_state.simple[method >> 2], value);
+            const auto front = g_state.simple[0x3A0 / 4] == 0x901 ? 0x901u : 0x900u;
+            const auto face = g_state.simple[0x39C / 4];
+            Set(g_state.rs[gpu::kRsFrontFace], front);
+            Set(g_state.rs[gpu::kRsCullMode], !(g_state.simple[0x308 / 4] & 1) ? 0u :
+                face == 0x408 ? 0x408u : face == 0x404 ? front : front ^ 1u);
+            return true;
+        }
         case 0x32C: Set(g_state.rs[gpu::kRsStencilEnable], value & 1); return true;
         case 0x370: Set(g_state.rs[gpu::kRsStencilFail], value); return true;
+        case gpu::kMBlendEnable:
+        case gpu::kMDitherEnable:
+        case gpu::kMSrcBlend:
+        case gpu::kMDestBlend:
+        case gpu::kMBlendColor:
+        case gpu::kMBlendOp:
+        case gpu::kMColorWriteEnable:
+        case gpu::kMShadeMode:
         case gpu::kMAlphaTestEnable:
         case gpu::kMAlphaFunc:
         case gpu::kMAlphaRef:
         case gpu::kMZFunc:
+        case gpu::kMSolidOffsetEnable:
+        case gpu::kMSlopeScale:
+        case gpu::kMDepthOffset:
         case gpu::kMZWriteEnable:
         case gpu::kMStencilFunc:
         case gpu::kMStencilRef:
@@ -1762,26 +1869,25 @@ bool GraphicsTestMethod(uint32_t method, uint32_t value) {
 // Drain inline and immediate vertices from the active scratch queue.
 void Walk(uint32_t end) {
     if (!g_walk || end < g_walk || end > g_scratch_push + g_scratch_size) return;
-    for (uint32_t p = g_walk; p + 4 <= end;) {
-        // vertex shader constants pushed inline (the library's Constant1Fast and the
-        // engine's own writer at 0x1DF070): [0x41EA4, register + 96, (dwords << 18) | 0xB80, data...].
-        // Without this the values never reach g_state.vsc and shaders that scale by
-        // c97/c98 (D3D registers 1/2) collapse every vertex to the origin.
-        if (R32(p) == kVscPush && p + 12 <= end) {
-            uint32_t reg = R32(p + 4), hdr = R32(p + 8), n = hdr >> 18;
-            if ((hdr & 0x1FFC) == kVscMethod && p + 12 + n * 4 <= end) {
-                StoreVsConstants(reg, n, static_cast<const uint32_t*>(HostPtr(p + 12)));
-                p += 12 + n * 4;
-                continue;
-            }
+    std::span<const uint32_t> words(static_cast<const uint32_t*>(HostPtr(g_walk)), (end - g_walk) / 4);
+    while (!words.empty()) {
+        uint32_t head = words.front();
+        push::Packet packet;
+        if (!push::ReadPacket(words, packet)) {
+            LOG_FIRST(8, "d3d: invalid scratch packet %08X", head);
+            break;
         }
-        // count in bits 18 to 28, bit 30 keeps the method for every value
-        uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
-        p += 4;
-        if ((head & 0xA0030003) || n * 4 > end - p) break;  // anything but a method header
-        for (uint32_t i = 0; i < n; i++, p += 4) {
-            uint32_t m = head & 0x40000000 ? method : method + i * 4, v = R32(p);
-            if (GraphicsReportMethod(m, v) || GraphicsPointMethod(m, v, g_im_prim != 0) || GraphicsTestMethod(m, v) || GraphicsOutputMethod(m, v)) continue;
+        if (head == kVscPush && !words.empty() && (words.front() & 0xE003FFFF) == kVscMethod) {
+            uint32_t reg = packet.values.front();
+            if (!push::ReadPacket(words, packet)) break;
+            StoreVsConstants(reg, uint32_t(packet.values.size()), packet.values.data());
+            continue;
+        }
+        uint32_t method = packet.method;
+        for (uint32_t v : packet.values) {
+            uint32_t m = method;
+            if (!packet.repeat) method += 4;
+            if (GraphicsReportMethod(m, v) || GraphicsPointMethod(m, v, g_im_prim != 0) || GraphicsTestMethod(m, v) || GraphicsOutputMethod(m, v) || GraphicsClearMethod(m, v)) continue;
             float f, *a = g_im_attr;
             bool last = true;  // the slot's last component
             std::memcpy(&f, &v, 4);
@@ -1821,7 +1927,7 @@ void Walk(uint32_t end) {
                 a[(m - 0x1518) / 4] = f;
             } else {
                 static std::unordered_set<uint32_t> seen;
-                if (seen.insert(m).second) LOGI("d3d: Walk drops method %04X (head %08X, %u values)", m, head, n);
+                if (seen.insert(m).second) LOGI("d3d: Walk drops method %04X (head %08X, %u values)", m, head, uint32_t(packet.values.size()));
                 continue;
             }
             if (!g_im_prim) continue;
@@ -1869,22 +1975,19 @@ bool ApplyPushFixups(std::span<uint32_t> words, uint32_t fixup) {
 
 std::array<uint32_t, 16> g_array_offsets{}, g_array_formats{};
 
-constexpr uint32_t kPushVertexRing = 8u << 20, kPushVertexHalf = kPushVertexRing / 2;
-uint32_t g_push_ring = 0, g_push_pos = 0, g_push_fence[2] = {};
-
-uint32_t CopyPushVertices(const void* src, uint32_t bytes) {
-    if (!g_push_ring) g_push_ring = mem::AllocSystem(kPushVertexRing, 64);
-    if (!g_push_ring || bytes > kPushVertexHalf) return 0;
-    uint32_t room = (bytes + 63) & ~63u;
-    uint32_t pos = g_push_pos + room > kPushVertexRing ? 0 : g_push_pos;
-    uint32_t from = g_push_pos ? (g_push_pos - 1) / kPushVertexHalf : 1, to = (pos + room - 1) / kPushVertexHalf;
-    if (to != from && g_backend) {
-        g_push_fence[from] = g_backend->Fence();
-        g_backend->WaitFence(g_push_fence[to]);
+uint32_t ReservePushVertices(uint64_t bytes) {
+    static push::VertexRingCursor cursor;
+    static uint32_t ring = 0, fences[2]{};
+    if (!ring) ring = mem::AllocSystem(2 * cursor.half, 64);
+    if (!ring) return 0;
+    const uint32_t previous = cursor.bank;
+    const uint32_t offset = cursor.Reserve(bytes);
+    if (offset == UINT32_MAX) return 0;
+    if (cursor.bank != previous && g_backend) {
+        fences[previous] = g_backend->Fence();
+        g_backend->WaitFence(fences[cursor.bank]);
     }
-    std::memcpy(HostPtr(g_push_ring + pos), src, bytes);
-    g_push_pos = pos + room;
-    return g_push_ring + pos;
+    return ring + offset;
 }
 
 void DrawPushArrays(uint32_t prim, uint32_t start, uint32_t count, const uint16_t* indices) {
@@ -1896,7 +1999,9 @@ void DrawPushArrays(uint32_t prim, uint32_t start, uint32_t count, const uint16_
         last = *hi;
     }
     std::array<gpu::State::Stream, 16> streams{};
-    bool need_sync = false;
+    uint64_t room = 0;
+    const uint64_t span = uint64_t(last) - first + 1;
+    auto aligned = [](uint64_t n) { return (n + 63) & ~uint64_t(63); };
     for (size_t i = 0; i < streams.size(); ++i) {
         uint32_t fmt = g_array_formats[i], type = fmt & 0xFF, stride = (fmt >> 8) & 0xFF;
         if (!(type >> 4)) continue;
@@ -1908,17 +2013,25 @@ void DrawPushArrays(uint32_t prim, uint32_t start, uint32_t count, const uint16_
         }
         uint32_t data = mem::VirtualFromPhysical(offset);
         uint64_t begin = uint64_t(data) + uint64_t(first) * stride;
-        uint64_t bytes = uint64_t(last - first + 1) * stride;
+        uint64_t bytes = span * stride;
         if (begin > UINT32_MAX || !PushRange(uint32_t(begin), bytes)) {
             LOG_FIRST(8, "d3d: push vertex range is unmapped at %08X (%u–%u)", data, first, last);
             return;
         }
-        uint32_t ring_va = bytes <= kPushVertexHalf ? CopyPushVertices(HostPtr(uint32_t(begin)), uint32_t(bytes)) : 0;
-        if (ring_va) {
-            streams[i] = {0, stride, ring_va, type};
-        } else {
-            streams[i] = {0, stride, data, type};
-            need_sync = true;
+        streams[i] = {0, stride, data, type};
+        room += aligned(bytes);
+    }
+    // Reserve before copying anything. On fallback keep every original DMA
+    // base so that start and unadjusted indices apply to all streams alike.
+    uint32_t dest = ReservePushVertices(room);
+    const bool need_sync = !dest;
+    if (dest) {
+        for (auto& stream : streams) {
+            if (!stream.stride) continue;
+            const uint32_t bytes = uint32_t(span * stream.stride);
+            std::memcpy(HostPtr(dest), HostPtr(stream.data + first * stream.stride), bytes);
+            stream.data = dest;
+            dest += uint32_t(aligned(bytes));
         }
     }
     auto old_streams = g_state.streams;
@@ -1967,20 +2080,17 @@ void SetPushTexture(uint32_t stage, uint32_t field, uint32_t value) {
     Set(g_state.textures[stage], header);
 }
 
-void RunPushCommands(std::span<const uint32_t> words) {
+void RunPushCommands(std::span<const uint32_t> words, uint32_t address) {
     std::vector<uint32_t> vertices;
     std::vector<uint16_t> indices;
     uint32_t prim = 0;
-    while (!words.empty()) {
-        uint32_t head = words.front();
-        push::Packet packet;
-        if (!push::ReadPacket(words, packet)) {
-            LOG_FIRST(8, "d3d: unsupported or truncated push packet %08X", head);
-            return;
-        }
-        if (head == kVscPush && !words.empty() && (words.front() & 0xE003FFFF) == kVscMethod) {
+    push::Flow flow{words, mem::PhysicalFromVirtual(address)};
+    push::Packet packet;
+    while (flow.Next(packet)) {
+        if (packet.method == (kVscPush & 0x1FFC) && !packet.repeat && packet.values.size() == 1 &&
+            flow.pc < words.size() && (words[flow.pc] & 0xE003FFFF) == kVscMethod) {
             uint32_t reg = packet.values.front();
-            if (!push::ReadPacket(words, packet)) {
+            if (!flow.Next(packet)) {
                 LOG_FIRST(8, "d3d: truncated push shader constants");
                 return;
             }
@@ -1992,7 +2102,7 @@ void RunPushCommands(std::span<const uint32_t> words) {
             uint32_t method = m;
             if (!packet.repeat) m += 4;
             if (method == 0x100) continue;  // NV097_NO_OPERATION
-            if (GraphicsReportMethod(method, v) || GraphicsPointMethod(method, v, prim != 0) || GraphicsTestMethod(method, v) || GraphicsOutputMethod(method, v)) continue;
+            if (GraphicsReportMethod(method, v) || GraphicsPointMethod(method, v, prim != 0) || GraphicsTestMethod(method, v) || GraphicsOutputMethod(method, v) || GraphicsClearMethod(method, v)) continue;
             if (method == kBeginEnd) {
                 if (!v && prim) {
                     if (!indices.empty()) DrawPushArrays(prim, 0, uint32_t(indices.size()), indices.data());
@@ -2024,6 +2134,7 @@ void RunPushCommands(std::span<const uint32_t> words) {
             }
         }
     }
+    if (!flow.Done()) LOG_FIRST(8, "d3d: invalid or cyclic push buffer at word %zu", flow.pc);
 }
 
 }  // namespace
@@ -2033,7 +2144,7 @@ HLE_STDCALL(D3DDevice_EndPush, 1) {
     HleScope hle;
     if (g_push_begin && a[0] >= g_push_begin && a[0] <= g_scratch_push + g_scratch_size) {
         SyncDeferred();
-        RunPushCommands({static_cast<const uint32_t*>(HostPtr(g_push_begin)), (a[0] - g_push_begin) / 4});
+        RunPushCommands({static_cast<const uint32_t*>(HostPtr(g_push_begin)), (a[0] - g_push_begin) / 4}, g_push_begin);
     }
     g_push_begin = 0;
     ScratchPush();
@@ -2062,7 +2173,7 @@ HLE_STDCALL(D3DDevice_RunPushBuffer, 2) {
     LOG_FIRST(8, "d3d: RunPushBuffer executes %u bytes at %08X, fixup %08X", size - 4, data, a[1]);
     Walk(Dev(kDevPush));
     SyncDeferred();
-    RunPushCommands(std::span(commands).first(commands.size() - 1));
+    RunPushCommands(std::span(commands).first(commands.size() - 1), data);
     return 0;
 }
 
