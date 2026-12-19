@@ -13,6 +13,7 @@ int32_t SetEvent(Object&) { std::abort(); }
 }
 namespace logx { void Write(Level, const char*, ...) {} }
 X86_EXTERN_FUNC(sub_0026CF8D);
+X86_EXTERN_FUNC(sub_0026CFD1);
 X86_EXTERN_FUNC(sub_0026CDA5);
 X86_EXTERN_FUNC(sub_0026CFE9);
 X86_EXTERN_FUNC(sub_0026CFB8);
@@ -149,6 +150,53 @@ int main() {
         std::memcpy(ram.data() + kHfData + i * 4, &hf_s, 2);
         std::memcpy(ram.data() + kHfData + i * 4 + 2, &hf_s, 2);
     }
+    ctx.esp = 0x3000;
+    g_ds = 0x800;
+    // A mono input feeds a 3D mix-in with no PCM of its own.
+    g_listener = {};
+    {
+        Voice& input = g_voices[0x600];
+        input.obj = 0x600;
+        input.data = kDcData;
+        input.bytes = input.play_len = 4;
+        input.playing = true;
+        input.output = 0x700;
+        Voice& route = g_voices[input.output];
+        route.obj = input.output;
+        route.is3d = true;
+        // The title passes 5 at 00261A23. It is not a DS3D apply flag.
+        kernel::W32(ctx.esp + 4, input.obj);
+        kernel::W32(ctx.esp + 8, 0);
+        kernel::W32(ctx.esp + 12, 0);
+        kernel::W32(ctx.esp + 16, 5);
+        sub_0026CFD1(ctx, ram.data());
+        Check(ctx.eax == 0 && ctx.esp == 0x3014, "title stream hook accepts its original fourth argument");
+        ctx.esp = 0x3000;
+        kernel::W32(ctx.esp + 4, g_ds);
+        kernel::W32(ctx.esp + 8, 0x3f800000);  // listener x = 1
+        kernel::W32(ctx.esp + 12, 0);
+        kernel::W32(ctx.esp + 16, 0);
+        kernel::W32(ctx.esp + 20, 1);
+        Check(hle_IDirectSound_SetPosition(ctx, kernel::Args{ctx}) == 0, "defer listener position");
+        kernel::W32(ctx.esp + 4, route.obj);
+        kernel::W32(ctx.esp + 8, 0x40400000);  // x = 3, two units from the committed listener
+        kernel::W32(ctx.esp + 12, 0);
+        kernel::W32(ctx.esp + 16, 0);
+        kernel::W32(ctx.esp + 20, 1);
+        Check(buf_SetPosition(route, kernel::Args{ctx}) == 0, "defer mix-in position");
+        Check(g_listener.current.position.x == 0, "listener update remains pending");
+        float frame[2];
+        Render(frame, 1);
+        Check(frame[0] == 0.5f && frame[1] == 0.5f, "mix-in stays centered before commit");
+        kernel::W32(ctx.esp + 4, g_ds);
+        Check(hle_IDirectSound_CommitDeferredSettings(ctx, kernel::Args{ctx}) == 0, "commit mix-in");
+        Render(frame, 1);
+        Check(frame[0] == 0 && frame[1] == 0.25f, "mix-in pans and attenuates the input after commit");
+    }
+    g_listener = {};
+    g_voices.erase(0x600);
+    g_voices.erase(0x700);
+    g_ds = 0;
     Voice& env = g_voices[0x500];
     env.obj = 0x500; env.tag = 1; env.channels = 2; env.rate = 48000; env.bits = 16; env.align = 4;
     env.data = kDcData; env.bytes = env.play_len = env.loop_len = 1024 * 4;

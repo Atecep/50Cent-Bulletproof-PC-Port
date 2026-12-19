@@ -1,3 +1,4 @@
+#include "audio/dsound_spatial.h"
 #include "audio/dsound_voice.h"
 // DirectSound (XDK 5849) on a host software mixer. Buffers and streams are read from guest memory as they play.
 #include <algorithm>
@@ -99,6 +100,8 @@ struct Packet {
     uint32_t used = 0;
 };
 
+namespace spatial = dsound::spatial;
+
 struct Voice {
     uint32_t obj = 0;
     bool stream = false;
@@ -128,13 +131,11 @@ struct Voice {
     float volume = 1, headroom = 1;
     uint8_t nbins = 0, bin[8] = {};
     int32_t bin_mb[32] = {};  // by mix bin
-    std::vector<float> curve;  // rolloff
+    spatial::Settings<spatial::Source> spatial_state;
     uint32_t output = 0;  // submix buffer, if any
     bool use_data = false;
     uint32_t voice_data[14] = {};  // DS3DVOICEDATA, same masked dwords as the guest
     bool is3d = false;
-    uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
-    float p[3] = {}, min_dist = 1, max_dist = 1e9f;
     // envelope generators: [0] = DSEG_MULTI (pitch/filter), [1] = DSEG_AMPLITUDE (volume/release)
     struct Envelope {
         enum Phase : uint8_t { Off = 0, Delay, Attack, Hold, Decay, Sustain, Release, Done };
@@ -172,7 +173,7 @@ struct Done {
 
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
-float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
+spatial::Settings<spatial::Listener> g_listener;
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
 // overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
 std::deque<Done> g_done;
@@ -259,7 +260,7 @@ void Complete(Voice& v, Packet& pk, uint32_t status) {
 
 // gain of voice channel c on host left and right. A hardware voice holds two channels and owns a run of slots,
 // which alternate left and right.
-void Levels(Voice& v, float g[2][2]) {
+float Levels(const Voice& v, float g[2][2]) {
     static const uint8_t kFront[2] = {0, 1};
     const Voice* route = &v;
     if (auto it = g_voices.find(v.output); v.output && it != g_voices.end() && &it->second != &v)
@@ -289,29 +290,21 @@ void Levels(Voice& v, float g[2][2]) {
             if (!speakers || b == 2 || (b & 1)) g[c][1] = std::max(g[c][1], x);
         }
     }
-    if (v.use_data || !v.is3d || v.mode == 2) return;
-    bool rel = v.mode == 1;  // the position is already in listener space
-    float d[3] = {v.p[0], v.p[1], v.p[2]};
-    for (int i = 0; i < 3 && !rel; i++) d[i] -= g_listener[i];
-    float dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    float att = 1;
-    if (dist > v.min_dist && v.curve.empty()) {
-        att = v.min_dist / std::min(dist, v.max_dist);
-    } else if (dist > v.min_dist && v.max_dist > v.min_dist) {
-        // points spread evenly from min to max distance, 1.0 at min
-        float at = (std::min(dist, v.max_dist) - v.min_dist) / (v.max_dist - v.min_dist) * v.curve.size();
-        size_t i = std::min(size_t(at), v.curve.size() - 1);
-        float from = i ? v.curve[i - 1] : 1.0f;
-        att = from + (v.curve[i] - from) * (at - i);
-    }
-    float right[3] = {g_top[1] * g_front[2] - g_top[2] * g_front[1], g_top[2] * g_front[0] - g_top[0] * g_front[2],
-                      g_top[0] * g_front[1] - g_top[1] * g_front[0]};
-    float side = rel ? d[0] : d[0] * right[0] + d[1] * right[1] + d[2] * right[2];
-    float pan = dist > 1e-3f ? side / dist : 0.0f;
-    for (int c = 0; c < 2; c++) {
-        g[c][0] *= att * std::min(1.0f, 1.0f - pan);
-        g[c][1] *= att * std::min(1.0f, 1.0f + pan);
-    }
+    // A non-spatial voice can feed a 3D mix-in buffer. Apply that stage
+    // to each input before summing, even when the mix-in has no PCM itself.
+    float pitch = 1;
+    auto apply = [&](const Voice& stage) {
+        if (!stage.is3d || stage.use_data) return;
+        const auto mix = spatial::Calculate(g_listener.current, stage.spatial_state.current);
+        for (int c = 0; c < 2; ++c) {
+            g[c][0] *= mix.left;
+            g[c][1] *= mix.right;
+        }
+        pitch *= mix.pitch;
+    };
+    apply(v);
+    if (route != &v) apply(*route);
+    return pitch;
 }
 
 // a stream goes quiet: the synch hold ends, a started one loses its pause as well
@@ -597,10 +590,10 @@ void Render(float* out, uint32_t frames) {
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (v.stream ? !v.active : !v.playing)) continue;
         float g[2][2];
-        Levels(v, g);
+        const float doppler = Levels(v, g);
         if (capture) { capture->Voice(v,g); std::fill(capture->source.begin(),capture->source.end(),0.f); }
         uint32_t base = v.data + v.play_start;
-        const double base_step = double(v.freq ? v.freq : v.rate) / audio::kRate;
+        const double base_step = double(v.freq ? v.freq : v.rate) * doppler / audio::kRate;
         double last_step = base_step;
         double rendered_samples = 0;
         for (uint32_t i = 0; i < frames; i++) {
@@ -925,24 +918,47 @@ HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
 HLE_STDCALL(IDirectSound_SetEffectData, 6) { return 0; }
 HLE_STDCALL(IDirectSound_EnableHeadphones, 2) { return 0; }
 HLE_STDCALL(IDirectSound_SetMixBinHeadroom, 3) { return 0; }
-HLE_STDCALL(IDirectSound_CommitDeferredSettings, 1) { return 0; }
-HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) { return 0; }
-HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) { return 0; }
-HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) { return 0; }
-HLE_STDCALL(IDirectSound_SetVelocity, 5) { return 0; }
+static spatial::Vec ReadVector(uint32_t addr) {
+    return {F32(R32(addr)), F32(R32(addr + 4)), F32(R32(addr + 8))};
+}
+
+static spatial::Vec VectorArgs(const auto& a, int first = 1) {
+    return {F32(a[first]), F32(a[first + 1]), F32(a[first + 2])};
+}
+
+HLE_STDCALL(IDirectSound_CommitDeferredSettings, 1) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_listener.Commit();
+    for (auto& [obj, voice] : g_voices) voice.spatial_state.Commit();
+    return 0;
+}
 HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) { return 0; }
+HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    return g_listener.Update(a[2], [&](auto& l) { l.doppler = F32(a[1]); });
+}
+HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    return g_listener.Update(a[2], [&](auto& l) { l.rolloff = F32(a[1]); });
+}
+HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    return g_listener.Update(a[2], [&](auto& l) { l.distance = F32(a[1]); });
+}
+HLE_STDCALL(IDirectSound_SetVelocity, 5) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    return g_listener.Update(a[4], [&](auto& l) { l.velocity = VectorArgs(a); });
+}
 HLE_STDCALL(IDirectSound_SetPosition, 5) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    for (int i = 0; i < 3; i++) g_listener[i] = F32(a[1 + i]);
-    return 0;
+    return g_listener.Update(a[4], [&](auto& l) { l.position = VectorArgs(a); });
 }
 HLE_STDCALL(IDirectSound_SetOrientation, 8) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    for (int i = 0; i < 3; i++) {
-        g_front[i] = F32(a[1 + i]);
-        g_top[i] = F32(a[4 + i]);
-    }
-    return 0;
+    return g_listener.Update(a[7], [&](auto& l) {
+        l.front = VectorArgs(a);
+        l.top = VectorArgs(a, 4);
+    });
 }
 HLE_STDCALL(DirectSoundDoWork, 0) {
     g_pumped = NowMs();
@@ -1202,18 +1218,17 @@ BUFFER(SetMixBins, 2) {
     return 0;
 }
 BUFFER(SetMaxDistance, 3) {
-    v.max_dist = F32(a[1]);
-    return 0;
+    return v.spatial_state.Update(a[2], [&](auto& s) { s.maximum = F32(a[1]); });
 }
 BUFFER(SetMinDistance, 3) {
-    v.min_dist = F32(a[1]);
-    return 0;
+    return v.spatial_state.Update(a[2], [&](auto& s) { s.minimum = F32(a[1]); });
 }
 BUFFER(SetPosition, 5) {
-    for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
-    return 0;
+    return v.spatial_state.Update(a[4], [&](auto& s) { s.position = VectorArgs(a); });
 }
-BUFFER(SetVelocity, 5) { return 0; }
+BUFFER(SetVelocity, 5) {
+    return v.spatial_state.Update(a[4], [&](auto& s) { s.velocity = VectorArgs(a); });
+}
 BUFFER(SetI3DL2Source, 3) { return 0; }
 // Keep the handler testable even when this image has no verified binding.
 #if HAS_IDirectSoundBuffer_SetNotificationPositions
@@ -1236,25 +1251,43 @@ BUFFER(SetNotificationPositions, 3) {
     v.notifications.swap(next);
     return 0;
 }
-// (this, DS3DBUFFER, apply): position at +4, distances at +0x34 and +0x38, mode at +0x3C
 BUFFER(SetAllParameters, 3) {
-    for (int i = 0; i < 3; i++) v.p[i] = F32(R32(a[1] + 4 + i * 4));
-    v.min_dist = F32(R32(a[1] + 0x34));
-    v.max_dist = F32(R32(a[1] + 0x38));
-    v.mode = R32(a[1] + 0x3C);
+    const uint32_t p = a[1];
+    if (!p || p > UINT32_MAX - 0x3f || !mem::IsCommitted(p) || !mem::IsCommitted(p + 0x3f) || R32(p) < 0x40)
+        return 0x80070057u;
+    const bool extended = R32(p) >= 0x4c;
+    if (extended && (p > UINT32_MAX - 0x4b || !mem::IsCommitted(p + 0x4b))) return 0x80070057u;
+    return v.spatial_state.Update(a[2], [&](auto& s) {
+        s.position = ReadVector(p + 0x04);
+        s.velocity = ReadVector(p + 0x10);
+        s.inside = R32(p + 0x1c);
+        s.outside = R32(p + 0x20);
+        s.cone = ReadVector(p + 0x24);
+        s.outside_mb = int32_t(R32(p + 0x30));
+        s.minimum = F32(R32(p + 0x34));
+        s.maximum = F32(R32(p + 0x38));
+        s.mode = R32(p + 0x3c);
+        if (extended) {
+            s.distance = F32(R32(p + 0x40));
+            s.rolloff = F32(R32(p + 0x44));
+            s.doppler = F32(R32(p + 0x48));
+        }
+    });
+}
+static uint32_t ApplyRolloffCurve(Voice& v, uint32_t points, uint32_t count, uint32_t apply) {
+    std::vector<float> curve;
+    for (uint32_t i = 0; points && i < std::min<uint32_t>(count, 64); ++i)
+        curve.push_back(F32(R32(points + i * 4)));
+    return v.spatial_state.Update(apply, [&](auto& s) { s.curve = curve; });
+}
+static uint32_t ApplyOutputBuffer(Voice& v, uint32_t output) {
+    if (output && (!Find(output) || output == v.obj)) return 0x80070057u;
+    v.output = output;
     return 0;
 }
 // (this, points, count, apply)
-BUFFER(SetRolloffCurve, 4) {
-    v.curve.clear();
-    for (uint32_t i = 0; a[1] && i < std::min<uint32_t>(a[2], 64); i++) v.curve.push_back(F32(R32(a[1] + i * 4)));
-    return 0;
-}
-BUFFER(SetOutputBuffer, 2) {
-    if (a[1] && (!Find(a[1]) || a[1] == v.obj)) return 0x80070057u;
-    v.output = a[1];
-    return 0;
-}
+BUFFER(SetRolloffCurve, 4) { return ApplyRolloffCurve(v, a[1], a[2], a[3]); }
+BUFFER(SetOutputBuffer, 2) { return ApplyOutputBuffer(v, a[1]); }
 BUFFER(SetFormat, 2) {
     auto now = std::chrono::steady_clock::now();
     ResetPlaybackClock(v, now);
@@ -1428,19 +1461,10 @@ STREAM(SetMixBins, 2) {
     SetBins(v, a[1]);
     return 0;
 }
-STREAM(SetMaxDistance, 3) {
-    v.max_dist = F32(a[1]);
-    return 0;
-}
-STREAM(SetMinDistance, 3) {
-    v.min_dist = F32(a[1]);
-    return 0;
-}
-STREAM(SetPosition, 5) {
-    for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
-    return 0;
-}
-STREAM(SetVelocity, 5) { return 0; }
+STREAM(SetMaxDistance, 3) { return buf_SetMaxDistance(v, a); }
+STREAM(SetMinDistance, 3) { return buf_SetMinDistance(v, a); }
+STREAM(SetPosition, 5) { return buf_SetPosition(v, a); }
+STREAM(SetVelocity, 5) { return buf_SetVelocity(v, a); }
 STREAM(SetI3DL2Source, 3) { return 0; }
 
 namespace dsound {
@@ -1503,18 +1527,12 @@ uint32_t CreateStream(uint32_t desc, uint32_t out) {
 uint32_t SetRolloffCurve(uint32_t obj, uint32_t points, uint32_t count) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Voice* v = Find(obj);
-    if (!v) return 0x80004005u;
-    v->curve.clear();
-    for (uint32_t i = 0; points && i < std::min<uint32_t>(count, 64); i++) v->curve.push_back(F32(R32(points + i * 4)));
-    return 0;
+    return v ? ApplyRolloffCurve(*v, points, count, 0) : 0x80004005u;
 }
 uint32_t SetOutputBuffer(uint32_t obj, uint32_t output) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Voice* v = Find(obj);
-    if (!v) return 0x80004005u;
-    if (output && (!Find(output) || output == v->obj)) return 0x80070057u;
-    v->output = output;
-    return 0;
+    return v ? ApplyOutputBuffer(*v, output) : 0x80004005u;
 }
 void RegisterGameHook(uint32_t va) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);

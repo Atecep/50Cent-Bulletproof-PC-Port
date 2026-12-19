@@ -59,6 +59,7 @@ sdk/linux/runtime/audio/apu_clock.cpp
 sdk/linux/runtime/audio/apu_clock.h
 sdk/linux/runtime/audio/audio.h
 sdk/linux/runtime/audio/capture.h
+sdk/linux/runtime/audio/dsound_spatial.h
 sdk/linux/runtime/audio/dsound_voice.h
 sdk/linux/runtime/audio/pull_timing.h
 sdk/linux/runtime/audio/sdl_audio.cpp
@@ -197,6 +198,7 @@ tests/d3d_depth_state.cpp
 tests/desktop_input_test.cpp
 tests/disc_smoke.cpp
 tests/dsound_packets.cpp
+tests/dsound_spatial.cpp
 tests/dsound_voice.cpp
 tests/dvd_scsi.cpp
 tests/framerate_timing_test.cpp

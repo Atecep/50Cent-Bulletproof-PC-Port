@@ -55,6 +55,8 @@ endforeach()
 runtime_test(guest_memory "${runtime}/kernel/memory.cpp" "${runtime}/core/log.cpp")
 runtime_test(kernel_dispatch "${runtime}/kernel/objects.cpp")
 runtime_test(dvd_scsi)
+runtime_test(dsound_spatial)
+target_compile_options(dsound_spatial PRIVATE -UNDEBUG)
 runtime_test(dsound_packets "${test_bindings}/image_symbols.h")
 runtime_test(xapi_pad "${test_bindings}/image_symbols.h")
 
