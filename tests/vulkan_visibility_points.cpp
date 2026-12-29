@@ -529,7 +529,8 @@ void TestDepth(gpu::Backend& backend, bool clipDistance) {
     for (uint32_t matrix : {2u, 256u})
         for (uint32_t diagonal : {0u, 5u, 10u, 15u}) s.transforms[matrix][diagonal] = 1;
     for (const auto& range : {std::pair{1.f, 1000.f}, std::pair{.01f, 1000.f}}) {
-        const auto [near, far] = range;
+        const auto near = range.first;
+        const auto far = range.second;
         auto& m = s.transforms[3];
         m[0] = m[5] = 1;
         m[10] = far / (far - near);
