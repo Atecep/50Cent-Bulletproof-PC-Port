@@ -4,8 +4,10 @@
 #include <cstdio>
 
 int main() {
-    constexpr uint32_t apertureStart = 0x100000;
-    if (gpu::VisibilityReportOffset(0x01100130, 0, apertureStart) != 0x100130 ||
+    constexpr uint32_t apertureStart = 0x10000;
+    if (gpu::VisibilityReportOffset(0x01010000, 0, apertureStart) != 0x10000 ||
+        gpu::VisibilityReportOffset(0x0100FFF0, 0, apertureStart) != 0 ||
+        gpu::VisibilityReportOffset(0x01100130, 0, apertureStart) != 0x100130 ||
         gpu::VisibilityReportOffset(0x01100130, 12, apertureStart) != 0x100130 ||
         gpu::VisibilityReportOffset(0x02100130, 0, apertureStart) ||
         gpu::VisibilityReportOffset(0x01100134, 0, apertureStart) ||

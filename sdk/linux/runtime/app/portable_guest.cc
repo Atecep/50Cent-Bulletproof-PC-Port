@@ -43,9 +43,8 @@ uint32_t X86CodeBase, X86CodeEnd, X86EntryPoint;
 
 std::function<void()> ResolveGuestFunctions(void* module);
 extern const char kImageSha1[];
-#ifdef _WIN32
 const PortableGuestServices& GuestHostServices();
-#else
+#ifndef _WIN32
 extern char** environ;
 #endif
 
@@ -356,9 +355,9 @@ void Build(const GameFiles& game, const fs::path& compiler, const fs::path& work
     const bool project_crt = std::any_of(project_libraries.begin(), project_libraries.end(),
         [&](const char* name) { return fs::exists(lib_dir / name); });
     const auto crt_source = compiler / "portable_guest_crt.cc";
-    sources.push_back(compiler / "portable_guest_module.cc");
     if (project_crt) sources.push_back(crt_source);
 #endif
+    sources.push_back(compiler / "portable_guest_module.cc");
     progress.total = sources.size();
     progress.stage = Stage::Compiling;
     LOGR("guest: compiling %u translation units", progress.total.load());
@@ -398,8 +397,9 @@ void Build(const GameFiles& game, const fs::path& compiler, const fs::path& work
 #else
             bool ok = Run(compiler, progress, {(compiler / "clang").string(), "--target=x86_64-linux-gnu", "-std=c++20", "-O2",
                                   "-march=x86-64-v2", "-fPIC", "-fexceptions", "-fno-strict-aliasing", "-nostdinc",
-                                  "-nostdinc++", "-w", "-I", (compiler / "include").string(), "-isystem",
-                                  (compiler / "freestanding").string(), "-c", source.string(), "-o", object.string()});
+                                  "-nostdinc++", "-w", "-I", (compiler / "include").string(), "-I", compiler.string(),
+                                  "-isystem", (compiler / "freestanding").string(), "-c", source.string(), "-o",
+                                  object.string()});
 #endif
             if (ok) ++progress.completed;
             return ok;
@@ -505,6 +505,14 @@ bool GuestCandidate::Resolve(const fs::path& path) {
         LOGE("guest: dlopen %s: %s", path.c_str(), dlerror());
         return false;
     }
+    const auto bind = reinterpret_cast<PortableGuestBind*>(dlsym(module_, "XbeBindGuest"));
+    if (!bind || !bind(kPortableGuestAbi, &GuestHostServices(), &image_)) {
+        LOGE("guest: incompatible dispatch, hooks or ABI in %s", path.c_str());
+        return false;
+    }
+    // On ELF, the host executable defines the same global names (zero-initialized
+    // until Publish()), so XbeBindGuest sees the host's interposed globals unless
+    // we read guest.so's own definitions explicitly via dlsym.
     auto scalar = [&](const char* name, uint32_t& value) {
         auto* address = static_cast<const uint32_t*>(dlsym(module_, name));
         if (!address) return false;
@@ -610,7 +618,10 @@ bool RenderProgress(SDL_Window* window, const Progress& progress) {
     SDL_FillSurfaceRect(surface, nullptr, rgb(17, 22, 30));
     SDL_Rect panel{16, 16, 528, 152};
     SDL_FillSurfaceRect(surface, &panel, rgb(36, 48, 64));
-    PrepText(surface, 32, 32, "50 CENT: BULLETPROOF - PC PORT", 2, rgb(240, 222, 172));
+    const char* header = (kGame.preparation_header && *kGame.preparation_header)
+                             ? kGame.preparation_header
+                             : "50 CENT: BULLETPROOF - PC PORT";
+    PrepText(surface, 32, 32, header, 2, rgb(240, 222, 172));
     constexpr std::array labels{"Checking game disc...", "Translating game code...", "Compiling game code...",
                                  "Linking game code...", "Starting game..."};
     const auto stage = progress.stage.load();
@@ -632,8 +643,10 @@ bool RenderProgress(SDL_Window* window, const Progress& progress) {
 }  // namespace
 
 bool PreparePortableGuest(GameFiles& game) {
-    const char* app_name = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING);
-    const std::string title = app_name ? app_name : "Bulletproof";
+    const char* app_name = (kGame.preparation_title && *kGame.preparation_title)
+                               ? kGame.preparation_title
+                               : SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING);
+    const std::string title = (app_name && *app_name) ? app_name : "Bulletproof";
     Progress progress;
     const bool first = !fs::exists(UserdataDir() / "guest" / "guest.key");
     const bool video = SDL_InitSubSystem(SDL_INIT_VIDEO);

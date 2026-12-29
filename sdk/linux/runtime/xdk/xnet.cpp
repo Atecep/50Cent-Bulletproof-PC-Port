@@ -76,6 +76,15 @@ std::unordered_map<uint32_t, Socket> g_sockets;
 uint32_t g_next_socket = 0x100;
 std::vector<PendingRecv> g_pending;
 
+// The title is considered in an active session while it sends packets to another peer.
+constexpr int64_t kSessionHoldMs = 10000;
+std::atomic<int64_t> g_peer_sent_ms{0};
+
+int64_t MonoMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
 std::once_flag g_init;
 int g_instance = 0;
 uint32_t g_local = 0;  // network order
@@ -272,6 +281,9 @@ int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
 
 int Send(uint32_t sock, SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
     int n = SendOnce(s, data, len, to);
+    bool broadcast = to && to->sin_addr.s_addr == INADDR_BROADCAST;
+    bool own = to && to->sin_addr.s_addr == g_local;
+    if (n >= 0 && !broadcast && !own) g_peer_sent_ms.store(MonoMs(), std::memory_order_relaxed);
     if (n < 0) LOG_FIRST(20, "xnet: send %X failed (%d)", sock, WSAGetLastError());
     return n;
 }
@@ -356,6 +368,11 @@ void Random(uint32_t va, uint32_t n) {
 }  // namespace
 
 namespace xnet {
+
+bool InSession() {
+    int64_t sent = g_peer_sent_ms.load(std::memory_order_relaxed);
+    return sent > 0 && (MonoMs() - sent) < kSessionHoldMs;
+}
 
 void CloseSockets() {
     std::lock_guard<std::mutex> lock(g_lock);
@@ -673,7 +690,10 @@ HLE_STDCALL(send, 4) {
         Socket k = Find(a[0]);
         if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
         int n = ::send(k.s, static_cast<const char*>(HostPtr(a[1])), int(a[2]), int(a[3]));
-        if (n >= 0) return uint32_t(n);
+        if (n >= 0) {
+            g_peer_sent_ms.store(MonoMs(), std::memory_order_relaxed);
+            return uint32_t(n);
+        }
         int e = WSAGetLastError();
         if (e != WSAEWOULDBLOCK || k.nonblocking) return Fail(e);
         Wait(k.s, true, 50);

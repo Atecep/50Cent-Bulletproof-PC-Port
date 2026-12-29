@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "app/app.h"
+#include "audio/apu_window.h"
 #include "kernel/kernel.h"
 
 #ifdef _WIN32
@@ -15,6 +16,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#undef CreateSymbolicLink
 #else
 #include <sys/socket.h>
 #include <sys/syscall.h>  // SYS_pidfd_open: glibc 2.44's <sys/pidfd.h> declares pidfd_open with C++
@@ -107,6 +109,7 @@ static xbe::Image g_xbe;
 bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::string& game_dir, const std::string& data_dir) {
     if (!mem::Init()) return false;
     g_base = mem::Base();
+    if (!apu::InitWindow()) return false;
 
     std::string err;
     if (!g_xbe.Parse(std::move(xbe), err)) {

@@ -88,7 +88,7 @@ add_executable(xbe_recomp IMPORTED)
 set_target_properties(xbe_recomp PROPERTIES IMPORTED_LOCATION ${XBE_RECOMP_HOST})
 else()
 # x86 to C++ recompiler
-file(GLOB XBE_RECOMP_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/tools/recomp/*.cpp)
+file(GLOB XBE_RECOMP_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/tools/recomp/*.cpp ${XBE_SDK_DIR}/runtime/kernel/ordinals.cpp)
 add_executable(xbe_recomp ${XBE_RECOMP_SOURCES})
 target_include_directories(xbe_recomp PRIVATE ${XBE_SDK_DIR}/runtime ${XBE_SDK_DIR}/tools/recomp)
 target_compile_definitions(xbe_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -110,11 +110,8 @@ set(XBE_IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
 
 file(GLOB XBE_RUNTIME_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/*/*.cpp)
-if(WIN32)
-    # On Windows, splash.cpp uses WIC, so image_decode.cpp is not needed
-    list(REMOVE_ITEM XBE_RUNTIME_SOURCES ${XBE_SDK_DIR}/runtime/app/image_decode.cpp)
-else()
-    find_package(ZLIB REQUIRED)  # runtime/app/image_decode.cpp: the splash PNG decoder
+if(NOT WIN32)
+    find_package(ZLIB REQUIRED)  # runtime/app/image_decode.cpp: Linux PNG decoder (Windows uses WIC)
 endif()
 find_package(Vulkan QUIET)
 set(XBE_LOCAL_VULKAN "${CMAKE_CURRENT_SOURCE_DIR}/out/deps-src/vulkan")
@@ -250,17 +247,21 @@ endfunction()
 function(add_xbe_image target xbe config partitions game_dir)
     set(GEN ${CMAKE_CURRENT_BINARY_DIR}/generated/${game_dir})
     set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
+    if(NOT partitions MATCHES "^[1-9][0-9]*$")
+        message(FATAL_ERROR "partitions must be a positive integer")
+    endif()
     math(EXPR last "${partitions} - 1")
     foreach(i RANGE ${last})
         list(APPEND GEN_SOURCES ${GEN}/x86_recomp.${i}.cpp)
     endforeach()
-    file(GLOB configs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml ${XBE_XDK_DIR}/*/*.toml)
+    file(GLOB_RECURSE configs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml ${XBE_XDK_DIR}/*/*.toml)
     add_custom_command(
         OUTPUT ${GEN}/codegen.stamp
-        BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h
+        BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h ${GEN}/insn_hooks.inc
         COMMAND xbe_recomp config/${config} "${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}" "${GEN}" --xdk ${XBE_XDK_DIR}
+                --kernel-dir "${XBE_SDK_DIR}/runtime/kernel"
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
-        DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
+        DEPENDS xbe_recomp "${CMAKE_CURRENT_SOURCE_DIR}/config/${config}" ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Recompiling ${xbe}"
         VERBATIM)
@@ -298,23 +299,25 @@ endfunction()
 # The portable host consumes image metadata. It has no dependency on a disc or translated guest objects.
 function(add_xbe_portable portable config sha1 game_dir)
     if(NOT EXISTS "${config}")
-        message(FATAL_ERROR "Portable host metadata not found: ${config}. Set BULLETPROOF_PORTABLE_CONFIG to the verified title TOML.")
+        message(FATAL_ERROR "Portable host metadata not found: ${config}. Supply the title TOML to add_xbe_portable().")
     endif()
     set(host ${portable}_host)
-    set(bridge ${CMAKE_CURRENT_BINARY_DIR}/${portable}_bridge.cpp)
-    set(objects ${CMAKE_CURRENT_BINARY_DIR}/${portable}_objects.txt)
+    set(bridge ${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${portable}_bridge.cpp)
+    set(objects ${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${portable}_objects.txt)
     xbe_write_image_hash(${portable} "${sha1}" hash_source)
     file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${game_dir}/*.cpp)
     add_library(${host} OBJECT EXCLUDE_FROM_ALL ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES}
         ${XBE_IMGUI_SOURCES} ${hash_source} ${XBE_SDK_DIR}/runtime/app/portable_guest.cc)
     set(metadata ${CMAKE_CURRENT_BINARY_DIR}/${portable}_metadata)
     file(GLOB layout_files CONFIGURE_DEPENDS "${XBE_XDK_DIR}/*/layout.toml")
-    add_custom_command(OUTPUT ${metadata}/image_symbols.h
+    get_filename_component(config_dir "${config}" DIRECTORY)
+    file(GLOB_RECURSE title_configs CONFIGURE_DEPENDS "${config_dir}/*.toml")
+    add_custom_command(OUTPUT ${metadata}/image_symbols.h ${metadata}/insn_hooks.inc
         COMMAND xbe_recomp "${config}"
             --xdk "${XBE_XDK_DIR}" --image-symbols-only "${metadata}"
-        DEPENDS xbe_recomp "${config}" ${layout_files}
+        DEPENDS xbe_recomp "${config}" ${title_configs} ${layout_files}
         VERBATIM)
-    target_sources(${host} PRIVATE ${metadata}/image_symbols.h)
+    target_sources(${host} PRIVATE ${metadata}/image_symbols.h ${metadata}/insn_hooks.inc)
     xbe_configure_host(${host})
     target_include_directories(${host} BEFORE PRIVATE ${metadata})
     target_include_directories(${host} PRIVATE "${sdl3_SOURCE_DIR}/src/render")
@@ -322,7 +325,7 @@ function(add_xbe_portable portable config sha1 game_dir)
     file(GENERATE OUTPUT ${objects} CONTENT "$<JOIN:$<TARGET_OBJECTS:${host}>,\n>\n")
     if(WIN32)
         target_compile_definitions(${host} PRIVATE "$<$<CONFIG:Release>:XBE_WINDOWS_GUI>")
-        set(support ${CMAKE_CURRENT_BINARY_DIR}/${portable}_support)
+        set(support ${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${portable}_support)
         find_program(guest_nm llvm-nm REQUIRED)
         find_program(guest_lld lld-link REQUIRED)
         set(bridge_args -DWINDOWS_GUEST=ON -DSUPPORT=${support})
@@ -331,15 +334,15 @@ function(add_xbe_portable portable config sha1 game_dir)
         set(guest_nm ${CMAKE_NM})
     endif()
     add_custom_command(OUTPUT ${bridge} ${bridge_files}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/${portable}_support
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
         COMMAND ${CMAKE_COMMAND} -DNM=${guest_nm} -DOBJECT_LIST=${objects} -DOUTPUT=${bridge} ${bridge_args}
             -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/GuestBridge.cmake
-        DEPENDS ${host} $<TARGET_OBJECTS:${host}> ${objects}
+        DEPENDS ${host} $<TARGET_OBJECTS:${host}> ${objects} ${metadata}/insn_hooks.inc
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/GuestBridge.cmake
         VERBATIM)
     add_executable(${portable} ${ARGN} ${bridge})
     target_link_libraries(${portable} PRIVATE ${host})
-    target_include_directories(${portable} PRIVATE ${XBE_SDK_DIR}/runtime)
+    target_include_directories(${portable} PRIVATE ${XBE_SDK_DIR}/runtime ${metadata})
     if(WIN32)
         target_sources(${portable} PRIVATE ${bridge_files})
         target_include_directories(${portable} PRIVATE ${support})

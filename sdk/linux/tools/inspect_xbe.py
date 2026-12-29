@@ -21,6 +21,39 @@ from pathlib import Path
 
 from runtime_coverage import MISSING, SDK, inventory
 
+# Layout fields that may legitimately be omitted from a build's layout.toml
+# even when their fallback macro in layout.h is kUnknown (0xFFFFFFFFu).
+OPTIONAL_LAYOUT_FIELDS = {
+    'CDevice_RefCount',
+    'CDevice_VertexShaderHandle',
+    'CDevice_ReportPages',
+    'CDevice_OverlaySurface',
+    'CDevice_OverlayFlip',
+    'RenderState_Deferred',
+    'RenderState_DeferredCount',
+    'RenderState_Complex',
+    'RenderState_ComplexAbsent',
+    'TextureState_Sampler',
+    'MixBins_Mask',
+    'Voices_Shared',
+    'Listener_SideLate',
+    'Centre_Share',
+    'Listener_Unsent',
+}
+
+
+def layout_fields(header_path: Path) -> tuple[set[str], set[str]]:
+    text = header_path.read_text(encoding='utf-8')
+    required: set[str] = set()
+    optional: set[str] = set()
+    for name, default in re.findall(r'^#ifndef XDK_(\w+)\s*\n\s*#define XDK_\1\s+(\S+)', text, re.MULTILINE):
+        is_unknown = default.lower() in {'0xffffffffu', '0xffffffff'}
+        if name in OPTIONAL_LAYOUT_FIELDS or not is_unknown:
+            optional.add(name)
+        else:
+            required.add(name)
+    return required, optional
+
 
 def u32(blob: bytes, offset: int) -> int:
     if offset < 0 or offset + 4 > len(blob):
@@ -127,25 +160,29 @@ def inspect(path: Path, xdk: Path, kernel: dict, report: dict) -> None:
         print(f'\nLikely XDK build: {candidate} (verify with XboxXBERecomp xbe_symbols)')
         report['likely_xdk_build'] = candidate
         print(f'XDK metadata directory: {xdk}')
-        declared_layouts = set(re.findall(r'^#ifndef XDK_(\w+)',
-            (SDK / 'runtime/xdk/layout.h').read_text(encoding='utf-8'), re.MULTILINE))
+        required_layouts, optional_layouts = layout_fields(SDK / 'runtime/xdk/layout.h')
         for build in sorted(set(builds)):
             folder = xdk / str(build)
             signatures = (folder / 'signatures.toml').is_file()
+            ltcg_sets = sorted(p.name for p in folder.glob('ltcg_*.toml') if p.is_file())
             layout_file = folder / 'layout.toml'
             layout = layout_file.is_file()
-            row = dict(build=build, signatures=signatures, layout=layout)
+            row = dict(build=build, signatures=signatures, ltcg_sets=ltcg_sets, layout=layout)
             report['xdk_builds'].append(row)
-            print(f'  {build}: signatures {"present" if signatures else "missing"}, '
+            ltcg_note = f', ltcg {len(ltcg_sets)} ({", ".join(ltcg_sets)})' if ltcg_sets else ''
+            print(f'  {build}: signatures {"present" if signatures else "missing"}{ltcg_note}, '
                   f'layout {"present" if layout else "missing"}')
             if layout:
                 try:
                     entries = tomllib.loads(layout_file.read_text(encoding='utf-8')).get('layout', {})
                     if not isinstance(entries, dict):
                         raise ValueError('expected a [layout] table')
+                    def valid_field(key: str) -> bool:
+                        return type(entries.get(key)) is int and 0 <= entries[key] < 0xffffffff
                     row['unknown_layout_fields'] = sorted(
-                        key for key in declared_layouts
-                        if type(entries.get(key)) is not int or not 0 <= entries[key] < 0xffffffff)
+                        key for key in required_layouts if not valid_field(key))
+                    row['missing_optional_layout_fields'] = sorted(
+                        key for key in optional_layouts if not valid_field(key))
                     if row['unknown_layout_fields']:
                         warn(report, f'XDK {build} lacks runtime layout fields: ' +
                              ', '.join(row['unknown_layout_fields']))

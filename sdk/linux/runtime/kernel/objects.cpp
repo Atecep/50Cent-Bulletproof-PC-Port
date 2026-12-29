@@ -8,10 +8,20 @@
 
 namespace kernel {
 
+struct Waiter {
+    std::condition_variable cv;
+    const Thread* thread = nullptr;
+    const std::vector<ObjectRef>* objs = nullptr;
+    uint32_t me = 0;
+    bool wait_all = false;
+    bool done = false;  // a signal ended the wait, with this result
+    uint32_t result = 0;
+};
+
 namespace {
 
 std::mutex g_dispatch;
-std::condition_variable g_cv;
+std::vector<Waiter*> g_waiters;  // every blocked Wait, under g_dispatch
 
 std::mutex g_handles_lock;
 std::unordered_map<uint32_t, ObjectRef> g_handles;
@@ -32,7 +42,23 @@ std::unordered_map<std::string, std::weak_ptr<Object>> g_names;
 }  // namespace
 
 std::mutex& DispatchLock() { return g_dispatch; }
-void SignalChanged() { g_cv.notify_all(); }
+
+// a Wait's place on its objects' waiter lists while it blocks, under the dispatcher lock
+struct Queued {
+    Waiter w;
+    const std::vector<ObjectRef>& objs;
+    explicit Queued(const std::vector<ObjectRef>& list) : objs(list) {
+        for (auto& o : objs)
+            if (o) o->waiters.push_back(&w);
+        w.thread = Current();
+        g_waiters.push_back(&w);
+    }
+    ~Queued() {
+        for (auto& o : objs)
+            if (o) o->waiters.erase(std::remove(o->waiters.begin(), o->waiters.end(), &w), o->waiters.end());
+        g_waiters.erase(std::remove(g_waiters.begin(), g_waiters.end(), &w), g_waiters.end());
+    }
+};
 
 uint32_t NewHandle(ObjectRef obj) {
     std::lock_guard<std::mutex> lock(g_handles_lock);
@@ -214,27 +240,52 @@ int64_t ToDeadline(int64_t due) {
     return AddSpan100(now, due - Now100ns());
 }
 
+// takes what the wait is for once its objects are signalled
+static bool TryEnd(Waiter& w) {
+    if (w.done) return true;
+    const std::vector<ObjectRef>& objs = *w.objs;
+    auto ready = [&](const ObjectRef& o) { return o && Satisfied(*o, w.me); };
+    if (w.wait_all) {
+        if (!std::all_of(objs.begin(), objs.end(), ready)) return false;
+        for (auto& o : objs) Consume(*o, w.me);
+        w.result = kWait0;
+    } else {
+        auto it = std::find_if(objs.begin(), objs.end(), ready);
+        if (it == objs.end()) return false;
+        Consume(**it, w.me);
+        w.result = kWait0 + uint32_t(it - objs.begin());
+    }
+    w.done = true;
+    return true;
+}
+
+// a signal goes to the threads already waiting on the object, the longest first, as the console's does: one that comes
+// straight back for the same event or critical section waits its turn
+static void Wake(Object& o) {
+    for (Waiter* w : o.waiters)
+        if (TryEnd(*w)) w->cv.notify_one();
+}
+
+// wakes waiters across all objects (e.g. APC queued or IOCP packet posted)
+void SignalChanged() {
+    for (Waiter* w : g_waiters) {
+        TryEnd(*w);
+        w->cv.notify_one();
+    }
+}
+
 static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64_t timeout, bool alertable) {
     using namespace std::chrono;
     Thread* self = Current();
-    uint32_t me = Me();
     bool infinite = timeout == INT64_MAX;
     int64_t deadline = infinite ? 0 : ToDeadline(timeout);
     std::unique_lock<std::mutex> lock(g_dispatch);
+    Queued queued{objs};
+    queued.w.objs = &objs;
+    queued.w.me = Me();
+    queued.w.wait_all = wait_all;
     for (;;) {
-        if (wait_all) {
-            bool all = std::all_of(objs.begin(), objs.end(), [&](const ObjectRef& o) { return o && Satisfied(*o, me); });
-            if (all) {
-                for (auto& o : objs) Consume(*o, me);
-                return kWait0;
-            }
-        } else {
-            for (size_t i = 0; i < objs.size(); i++)
-                if (objs[i] && Satisfied(*objs[i], me)) {
-                    Consume(*objs[i], me);
-                    return kWait0 + uint32_t(i);
-                }
-        }
+        if (TryEnd(queued.w)) return queued.w.result;
         if (alertable && self) {
             bool pending;
             {
@@ -251,9 +302,9 @@ static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64
             int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
             if (now >= deadline) return kTimeout;
             // bounded so alertable waits notice new APCs
-            g_cv.wait_for(lock, nanoseconds(std::min<int64_t>(deadline - now, 50000000)));
+            queued.w.cv.wait_for(lock, nanoseconds(std::min<int64_t>(deadline - now, 50000000)));
         } else {
-            g_cv.wait_for(lock, milliseconds(50));
+            queued.w.cv.wait_for(lock, milliseconds(50));
         }
     }
 }
@@ -269,7 +320,7 @@ int32_t SetEvent(Object& o) {
     std::lock_guard<std::mutex> lock(g_dispatch);
     int32_t old = o.signal;
     SetSignal(o, 1);
-    g_cv.notify_all();
+    Wake(o);
     return old;
 }
 
@@ -285,7 +336,7 @@ int32_t PulseEvent(Object& o) {
     std::lock_guard<std::mutex> lock(g_dispatch);
     int32_t old = o.signal;
     SetSignal(o, 1);
-    g_cv.notify_all();
+    Wake(o);
     return old;
 }
 
@@ -302,7 +353,7 @@ int32_t ReleaseSemaphore(Object& o, int32_t count, uint32_t& status) {
     }
     SetSignal(o, old + count);
     status = kSuccess;
-    g_cv.notify_all();
+    Wake(o);
     return old;
 }
 
@@ -317,7 +368,7 @@ int32_t ReleaseMutant(Object& o, uint32_t& status) {
     if (--o.recursion == 0) {
         o.owner = 0;
         SetSignal(o, 1);
-        g_cv.notify_all();
+        Wake(o);
     }
     status = kSuccess;
     return old;
@@ -401,7 +452,7 @@ static void TimerLoop() {
         {
             std::lock_guard<std::mutex> dl(g_dispatch);
             SetSignal(*e.timer, 1);
-            g_cv.notify_all();
+            Wake(*e.timer);
         }
         if (e.dpc) QueueDpc(e.dpc, uint32_t(Now100ns()), uint32_t(Now100ns() >> 32));
         if (auto t = e.apc_thread.lock(); t && e.apc_routine)

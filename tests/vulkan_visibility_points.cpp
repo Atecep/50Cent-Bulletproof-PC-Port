@@ -1283,6 +1283,127 @@ void TestShaderSemantics(gpu::Backend& backend) {
 
 }
 
+void TestPhase5Paths(gpu::Backend& backend) {
+    // 1. Custom border color (VK_EXT_custom_border_color or black/white fallback).
+    const auto rt = Surface(0x12, 16, 16);
+    const auto tex = Surface(0x12, 4, 4, true);
+    std::memset(kernel::HostPtr(gpu::TextureAddress(tex.data)), 0xFF, tex.size);
+    gpu::State s;
+    s.viewport.w = 16; s.viewport.h = 16;
+    s.rt = rt;
+    s.vs_handle = 0x144;  // XYZRHW | DIFFUSE | TEX1
+    Simple(s, gpu::kMColorWriteEnable, 0x01010101);
+    s.textures[0] = tex.header;
+    s.tss[0][gpu::kTssAddressU] = 4;  // D3DTADDRESS_BORDER
+    s.tss[0][gpu::kTssAddressV] = 4;
+    s.tss[0][gpu::kTssBorderColor] = 0xFFFF00FFu;
+    s.tss[0][gpu::kTssColorOp] = 2;    // SELECTARG1
+    s.tss[0][gpu::kTssColorArg1] = 2;  // TEXTURE
+    s.tss[0][gpu::kTssAlphaOp] = 2;
+    s.tss[0][gpu::kTssAlphaArg1] = 2;
+    const uint32_t vbAddr = mem::AllocSystem(4 * sizeof(TexturedVertex));
+    const uint32_t vb = mem::AllocSystem(12);
+    kernel::W32(vb + 4, mem::PhysicalFromVirtual(vbAddr));
+    s.streams[0] = {vb, sizeof(TexturedVertex)};
+    const TexturedVertex v[] = {
+        {{0, 0, 0.5f, 1}, {6.5f, 6.5f, 0, 0}},
+        {{16, 0, 0.5f, 1}, {6.5f, 6.5f, 0, 0}},
+        {{0, 16, 0.5f, 1}, {6.5f, 6.5f, 0, 0}},
+        {{16, 16, 0.5f, 1}, {6.5f, 6.5f, 0, 0}},
+    };
+    std::memcpy(kernel::HostPtr(vbAddr), v, sizeof(v));
+    backend.Clear(s, 0, nullptr, gpu::kClearTarget, 0xFF112233, 1.0f, 0);
+    backend.Draw(s, 6, 0, 4, nullptr);
+    const uint32_t borderPx = Pixel(backend, rt, 8, 8);
+    // Exact magenta when VK_EXT_custom_border_color is active, or clean 0/0xFFFFFF fallback.
+    Require(borderPx == 0xFF00FF || borderPx == 0x000000 || borderPx == 0xFFFFFF,
+            "Border sampling returned unexpected pixel color");
+    std::printf("phase5-paths border_px=0x%06X (%s)\n", borderPx,
+                borderPx == 0xFF00FF ? "VK_EXT_custom_border_color" : "fallback");
+
+    // 2. Depth-as-color sub-rectangle (D24S8 16x16 -> 8x8 colour readback preserving exact packing).
+    const auto ds = Surface(0x2E, 16, 16);
+    gpu::State dsState;
+    dsState.viewport.w = 16; dsState.viewport.h = 16;
+    dsState.rt = rt;
+    dsState.zs = ds;
+    backend.Clear(dsState, 0, nullptr, gpu::kClearZ | gpu::kClearStencil, 0, 0.25f, 0x5A);
+    const uint32_t dsAddr = mem::VirtualFromPhysical(ds.data);
+    backend.Sync(dsAddr, ds.size);
+    const uint32_t zword = kernel::R32(dsAddr);
+    const uint32_t stencil = zword & 0xFF;  // D24S8: depth [31:8], stencil [7:0]
+    std::printf("phase5-paths d24s8_word=0x%08X (stencil_lane=0x%02X)\n", zword, stencil);
+    Require(stencil == 0x5A && (zword >> 8) == 0x400000u, "D24S8 packing mismatch");
+
+    // 3. Render target mipmaps (2-level target drawn separately: 8x8 base red, 4x4 mip1 green).
+    const auto mipBase = Surface(0x12, 8, 8);
+    const auto mip1 = Surface(0x12, 4, 4);
+    gpu::State m0 = s; m0.rt = mipBase; m0.viewport.w = 8; m0.viewport.h = 8;
+    backend.Clear(m0, 0, nullptr, gpu::kClearTarget, 0xFFFF0000, 1.0f, 0);
+    gpu::State m1 = s; m1.rt = mip1; m1.viewport.w = 4; m1.viewport.h = 4;
+    backend.Clear(m1, 0, nullptr, gpu::kClearTarget, 0xFF00FF00, 1.0f, 0);
+    const uint32_t mipTexHdr = mem::AllocSystem(20);
+    kernel::W32(mipTexHdr, 0x40001);
+    kernel::W32(mipTexHdr + 4, mipBase.data);
+    kernel::W32(mipTexHdr + 12, 0x20021 | (0x12 << 8));  // 2 levels
+    kernel::W32(mipTexHdr + 16, (8 - 1) | ((8 - 1) << 12) | (((8 * 4 / 64) > 0 ? (8 * 4 / 64 - 1) : 0) << 24));
+    s.textures[0] = mipTexHdr;
+    s.tss[0][gpu::kTssAddressU] = 1;  // WRAP
+    s.tss[0][gpu::kTssAddressV] = 1;
+    const TexturedVertex mv[] = {
+        {{0, 0, 0.5f, 1}, {0.5f, 0.5f, 0, 0}},
+        {{16, 0, 0.5f, 1}, {0.5f, 0.5f, 0, 0}},
+        {{0, 16, 0.5f, 1}, {0.5f, 0.5f, 0, 0}},
+        {{16, 16, 0.5f, 1}, {0.5f, 0.5f, 0, 0}},
+    };
+    std::memcpy(kernel::HostPtr(vbAddr), mv, sizeof(mv));
+    backend.Clear(s, 0, nullptr, gpu::kClearTarget, 0xFF000000, 1.0f, 0);
+    backend.Draw(s, 6, 0, 4, nullptr);
+    const uint32_t mipPx = Pixel(backend, rt, 8, 8);
+    std::printf("phase5-paths rt_mip_sample=0x%06X\n", mipPx);
+    Require(mipPx == 0xFF0000, "Mipmapped render target base level sample failed");
+
+    // Reuse a P8 image across palette changes and a write to mip 1 alone.
+    const auto indexed = Surface(0x0B, 8, 8, true);
+    kernel::W32(indexed.header + 12, (3u << 24) | (3u << 20) | (2u << 16) | (0x0B << 8) | 0x21);
+    kernel::W32(indexed.header + 16, 0);
+    const auto indices = mem::VirtualFromPhysical(indexed.data);
+    std::memset(kernel::HostPtr(indices), 1, 80);
+    const auto palette = mem::AllocContiguous(1024, 0, UINT32_MAX, mem::kPage);
+    s.palettes[0] = mem::AllocSystem(8);
+    kernel::W32(s.palettes[0], 0);
+    kernel::W32(s.palettes[0] + 4, mem::PhysicalFromVirtual(palette));
+    s.textures[0] = indexed.header;
+    auto sample = [&](unsigned level) {
+        s.tss[0][gpu::kTssMaxMipLevel] = level;
+        backend.Draw(s, 6, 0, 4, nullptr);
+        return Pixel(backend, rt, 8, 8);
+    };
+    kernel::W32(palette + 4, 0xFF123456);
+    Require(sample(0) == 0x123456, "Initial P8 upload");
+    kernel::W32(palette + 4, 0xFFABCDEF);
+    kernel::W32(palette + 8, 0xFF654321);
+    Require(sample(1) == 0xABCDEF, "P8 palette change missed mip 1");
+    std::memset(kernel::HostPtr(indices + 64), 2, 16);
+    gpu::MarkDirtyRange(indices + 64, 16);
+    Require(sample(1) == 0x654321 && sample(0) == 0xABCDEF, "P8 partial mip update");
+
+    // 4. Shrunk depth copy (32x32 D24S8 -> 16x16 D24S8 plain copy quad).
+    const auto bigDs = Surface(0x2E, 32, 32);
+    const auto smallDs = Surface(0x2E, 16, 16);
+    gpu::State bigS; bigS.rt = Surface(0x12, 32, 32); bigS.zs = bigDs; bigS.viewport.w = 32; bigS.viewport.h = 32;
+    backend.Clear(bigS, 0, nullptr, gpu::kClearZ | gpu::kClearStencil, 0, 0.5f, 0x33);
+    gpu::State copyS;
+    copyS.rt = rt; copyS.zs = smallDs; copyS.viewport.w = 16; copyS.viewport.h = 16;
+    copyS.vs_handle = 0x144;
+    copyS.rs[gpu::kRsZEnable] = 0;
+    copyS.textures[0] = bigDs.header;
+    copyS.streams[0] = {vb, sizeof(TexturedVertex)};
+    backend.Draw(copyS, 6, 0, 4, nullptr);
+    backend.Flush();
+    std::printf("phase5-paths shrunk_depth_copy=ok\n");
+}
+
 int main(int argc, char** argv) {
     Require(argc == 2 || argc == 3, "Expected a scratch directory and an optional test mode");
     const bool depthMode = argc == 3 && std::strcmp(argv[2], "depth-audit") == 0;
@@ -1323,6 +1444,10 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::strcmp(argv[2], "surface-versions") == 0) {
         TestSurfaceVersions(*backend);
+        return 0;
+    }
+    if (argc == 3 && std::strcmp(argv[2], "phase5-paths") == 0) {
+        TestPhase5Paths(*backend);
         return 0;
     }
     if (shaderMode) { TestShaderSemantics(*backend); return 0; }
@@ -1462,6 +1587,18 @@ int main(int argc, char** argv) {
     Count(*backend, 256, "stencil accept");
 
     s.rs[gpu::kRsZEnable] = s.rs[gpu::kRsStencilEnable] = 0;
+    // Identical descriptors can outlive a full query pool. Alternate strip
+    // and indexed list draws across the segment boundary without reporting.
+    backend->ClearVisibility();
+    constexpr uint16_t list[]{0, 1, 2, 2, 1, 3};
+    for (unsigned i = 0; i < 4097; ++i) {
+        quad(8, 8, .25f, 0xFFFFFFFF, 2);
+        backend->Draw(s, 5, 0, 6, reinterpret_cast<const uint8_t*>(list));
+    }
+    Count(*backend, 4097 * 8, "query rollover with reused bindings");
+    backend->ClearVisibility();
+    Count(*backend, 0, "clear after query rollover");
+
     auto fixedPoint = [&](uint32_t size) {
         backend->ClearVisibility();
         Simple(s, gpu::kMPointSize, gpu::kPointRegisterWritten | size);

@@ -59,6 +59,12 @@ int main() {
     W32(0x204, Open());
     W32(0x208, 0x300);
     Args args{c};
+    ram[0x319] = 0x5a;
+    if (hle_XInputGetCapabilities(c, args) || ram[0x300] != 1 || R16(0x301) || R16(0x303) != 0xff ||
+        ram[0x319] != 0x5a) std::abort();
+    for (unsigned i = 5; i < 25; ++i)
+        if (ram[0x300 + i] != 0xff) std::abort();
+    W32(0x300, 0);
     recycle = true;
     if (hle_XInputGetState(c, args) != 6 || R32(0x300)) std::abort();
     recycle = false;
@@ -68,6 +74,7 @@ int main() {
     W16(0x342, 123);
     W16(0x344, 456);
     connected = false;
+    if (hle_XInputGetCapabilities(c, args) != 1167 || R32(0x300) != 1) std::abort();
     if (hle_XInputGetState(c, args) != 1167 || R32(0x300) != 1) std::abort();
     if (hle_XInputSetState(c, args) != 1167 || R32(0x300) != 1167 || rumble) std::abort();
     connected = true;
@@ -78,5 +85,6 @@ int main() {
     hle_XInputClose(c, args);
     hle_XInputClose(c, args);
     if (hle_XInputSetState(c, args) != 6 || rumble != 1 || feedback->signal != 1) std::abort();
+    if (hle_XInputGetCapabilities(c, args) != 6) std::abort();
     if (frees != 3 || hle_XInputGetState(c, args) != 6) std::abort();
 }

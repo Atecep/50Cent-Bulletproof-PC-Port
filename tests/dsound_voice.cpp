@@ -3,8 +3,12 @@
 #include "../sdk/linux/runtime/xdk/dsound.cpp"
 #include <array>
 #include <iostream>
+namespace audio { bool IsSurround() { return false; } }
 
-namespace kernel { uint8_t* g_base = nullptr; }
+namespace kernel {
+uint8_t* g_base = nullptr;
+uint32_t CallGuest(X86Context&, uint32_t, const uint32_t*, size_t) { std::abort(); }
+}
 namespace mem { bool IsCommitted(uint32_t address) { return address < 0x8000; } }
 // PCM-only fixture: reaching packet/event completion would invalidate this test.
 namespace kernel {
@@ -25,11 +29,13 @@ int main() {
     kernel::g_base = ram.data();
     Voice& v = g_voices[0x100];
     v.obj = 0x100;
+    v.mode = spatial::VoiceMode(0x400000);
+    Check(dsound::Use3DVoiceData(v.obj, false) == 0, "disable initial XACT voice data");
     v.headroom = 1;
     float gains[2][2];
     Levels(v, gains);
     Check(gains[0][0] == 1 && gains[0][1] == 1, "neutral mono gains");
-    Check(dsound::Use3DVoiceData(v.obj, true) == 0 && v.use_data, "enable real voice state");
+    Check(dsound::Use3DVoiceData(v.obj, true) == 0 && v.mode.use_data, "enable real voice state");
     kernel::W32(0x1000, 1);
     kernel::W32(0x1004, uint32_t(-600));
     Check(dsound::Set3DVoiceData(v.obj, 0x1000) == 0, "set distance mB");
@@ -52,7 +58,7 @@ int main() {
     Check(dsound::Use3DVoiceData(0xDEAD, true) != 0 && dsound::Set3DVoiceData(v.obj, 0) != 0, "invalid objects and pointers rejected");
     Voice& route = g_voices[0x200];
     route.obj = 0x200; route.nbins = 2; route.bin[0] = 0; route.bin[1] = 1;
-    route.volume = 0.25f;
+    route.volume_mb = -1200;
     route.bin_mb[0] = -600;
     X86Context ctx{}; ctx.esp = 0x3000;
     kernel::W32(ctx.esp + 4, v.obj);
@@ -60,20 +66,21 @@ int main() {
     kernel::Args args{ctx};
     Check(buf_SetOutputBuffer(v, args) == 0 && v.output == route.obj, "output routing stored");
     Levels(v, gains);
-    Check(std::fabs(gains[0][0] - std::pow(10.f, -.3f) * .25f) < 1e-6f && gains[0][1] == .25f, "submix bins and volume reach mixer");
+    Check(std::fabs(gains[0][0] - Db(-1800)) < 1e-6f && gains[0][1] == Db(-1200), "submix bins and volume reach mixer");
     kernel::W32(ctx.esp + 8, v.obj);
     Check(buf_SetOutputBuffer(v, args) != 0, "reject self route");
     ctx.esp = 0x3000; ctx.ebx = 0x1234; ctx.esi = 0x5678; ctx.edi = 0x9abc; ctx.ebp = 0xdef0;
     kernel::W32(ctx.esp + 4, v.obj); kernel::W32(ctx.esp + 8, 1);
     sub_0026CF8D(ctx, ram.data());
-    Check(ctx.esp == 0x300c && ctx.eax == 0 && v.use_data, "actual title binding: stdcall two args and real state");
+    Check(ctx.esp == 0x300c && ctx.eax == 0 && v.mode.use_data, "actual title binding: stdcall two args and real state");
     Check(ctx.ebx == 0x1234 && ctx.esi == 0x5678 && ctx.edi == 0x9abc && ctx.ebp == 0xdef0,
           "binding preserves nonvolatile guest registers");
 
     Check(dsound::SetPitch(v.obj, 0) == 0 && v.freq == 48000, "set pitch neutral");
     Check(dsound::SetPitch(v.obj, 4096) == 0 && v.freq == 96000, "set pitch octave up");
     Check(dsound::SetPitch(0xDEAD, 0) != 0, "set pitch invalid object");
-    Check(dsound::SetLFO(v.obj, 0) == 0, "set lfo no-op");
+    Check(dsound::SetLFO(v.obj, 0) == 0x80070057u, "reject null LFO descriptor");
+    Check(dsound::SetLFO(v.obj, 0x1200) == 0, "accept valid LFO descriptor");
     ctx.esp = 0x3000;
     kernel::W32(ctx.esp + 4, v.obj); kernel::W32(ctx.esp + 8, uint32_t(-4096));
     sub_0026CDA5(ctx, ram.data());
@@ -136,8 +143,12 @@ int main() {
           "seek resets read and reporting clocks together");
     buf_Stop(ring,kernel::Args{ctx});
     Check(!ring.playing && GetCurrentExtrapolatedPos(ring,t0)==200,"stop freezes cursor");
-    kernel::W32(ctx.esp+8,1); buf_Pause(ring,kernel::Args{ctx});
+    kernel::W32(ctx.esp+8,1);
+    Check(buf_Pause(ring,kernel::Args{ctx}) == 1 && !ring.paused, "stopped buffer cannot be paused");
+    ring.playing = true;
+    buf_Pause(ring,kernel::Args{ctx});
     Check(ring.paused,"pause state");
+    buf_Stop(ring,kernel::Args{ctx});
 
     // Independent DSEG_MULTI + DSEG_AMPLITUDE envelopes, pitch EG, DLS2 filter & filter EG, and B0081 GetVoiceProperties.
     for (auto& [id, voice] : g_voices) voice.playing = false;
@@ -163,14 +174,26 @@ int main() {
         input.output = 0x700;
         Voice& route = g_voices[input.output];
         route.obj = input.output;
-        route.is3d = true;
+        route.mode = spatial::VoiceMode(0x10);
+        kernel::W32(0x6000, 0x3f000000);
+        Check(!dsound::SetRolloffCurve(route.obj, 0x6000, 1, 1) &&
+              route.spatial_state.current.curve.empty(), "deferred curve stays pending");
+        route.spatial_state.Commit();
+        Check(route.spatial_state.current.curve == std::vector<float>{0.5f}, "commit deferred curve");
+        Check(dsound::SetRolloffCurve(route.obj, 0, 0, 5) == 0x80070057u, "reject invalid curve apply");
+        Check(!dsound::SetRolloffCurve(route.obj, 0, 0, 0), "clear curve immediately");
         // The title passes 5 at 00261A23. It is not a DS3D apply flag.
+        input.active = true;
+        input.eg[1].active = true;
         kernel::W32(ctx.esp + 4, input.obj);
         kernel::W32(ctx.esp + 8, 0);
         kernel::W32(ctx.esp + 12, 0);
         kernel::W32(ctx.esp + 16, 5);
         sub_0026CFD1(ctx, ram.data());
         Check(ctx.eax == 0 && ctx.esp == 0x3014, "title stream hook accepts its original fourth argument");
+        Check(input.envelope2, "title FlushEx flags reach envelope release");
+        input.active = input.envelope2 = false;
+        input.eg[1] = {};
         ctx.esp = 0x3000;
         kernel::W32(ctx.esp + 4, g_ds);
         kernel::W32(ctx.esp + 8, 0x3f800000);  // listener x = 1
@@ -313,7 +336,7 @@ int main() {
               g_done[2].packet_context == 0x830, "release completes callbacks once in queue order");
     kernel::W32(ctx.esp + 8, 0x838);
     str_GetStatus(stream, kernel::Args{ctx});
-    Check(kernel::R32(0x838) == 1, "finished stream accepts new packets");
+    Check(kernel::R32(0x838) == 0x80001, "finished envelope accepts new packets and reports completion");
     queuePacket(0x840, 1024);
     Render(mix, 512);
     Check(mix[0] == 0.5f && stream.eg[1].phase == Voice::Envelope::Sustain,

@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import zipfile
 
-HEADERS = {"audio/apu_clock.h", "cpu/x86_context.h", "cpu/x86_ops.h"}
+HEADERS = {"audio/apu_window.h", "app/portable_guest_abi.h", "audio/apu_clock.h", "cpu/x86_context.h", "cpu/x86_ops.h"}
 FREESTANDING = {"cmath", "cstdint", "cstring", "limits", "type_traits"}
 CRT = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 IMPORTS = {"xbe-vcruntime.lib", "xbe-ucrt-heap.lib", "xbe-ucrt-math.lib"}
@@ -48,7 +48,8 @@ def validate(archive_path, title, llvm_readobj, coff_dir=None, source_dxc=None):
         | CRT | {"compiler/" + dll for dll in CRT}
     )
     required = (
-        {"README.txt", "recomplauncher.json", "compiler/config/game.toml", "compiler/xdk/5849/layout.toml",
+        {"compiler/insn_hooks.inc", "compiler/portable_guest_module.cc",
+         "README.txt", "recomplauncher.json", "compiler/config/game.toml", "compiler/xdk/5849/layout.toml",
          "LICENSES/Bulletproof-MIT.txt", "LICENSES/THIRD_PARTY_NOTICES.md",
          "LICENSES/PROVENANCE.txt", "LICENSES/SDL3.txt", "LICENSES/SDK-THIRD-PARTY.txt"}
         | set(CONTROLLER_OVERLAYS)
@@ -58,8 +59,8 @@ def validate(archive_path, title, llvm_readobj, coff_dir=None, source_dxc=None):
     if windows:
         required |= ((pe_payload - {"dxil.dll"}) | {"compiler/lib/" + name for name in IMPORTS}
                      | {"compiler/guest.def", "compiler/guest_hook_list.inc", "compiler/guest_hook_defines.h",
-                        "compiler/portable_guest_crt.cc", "compiler/portable_guest_module.cc",
-                        "compiler/include/app/portable_guest_abi.h", "LICENSES/BUILD-INPUTS.txt",
+                        "compiler/portable_guest_crt.cc",
+                        "LICENSES/BUILD-INPUTS.txt",
                         "LICENSES/SDK.txt", "LICENSES/LLVM.txt", "LICENSES/DXC.txt",
                         "LICENSES/DXC-ThirdPartyNotices.txt", "LICENSES/ImGui.txt",
                         "LICENSES/Vulkan-Headers.md", "LICENSES/Vulkan-Headers-Apache-2.0.txt",

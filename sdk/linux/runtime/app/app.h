@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+namespace gpu { struct TextureDesc; }
+
 namespace input {
 struct Pad;
 enum class ControllerCancel;
@@ -19,11 +21,14 @@ namespace app {
 enum class DisplayMode : uint32_t { Fullscreen, Borderless, Windowed };
 enum class FmvAspect { Original, Fill };
 
+
 struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = 60;           // 0 unlimited
+    uint32_t colour_blind = 0;          // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
+    bool pause_on_focus_loss = false;   // pause guest, clock and audio when unfocused (except active net session)
     bool vsync = true;
     uint32_t sharpening_percent = 0;
     bool smaa = false;               // SMAA 1x (preset High) on the 3D scene before sharpening
@@ -79,7 +84,7 @@ constexpr Mode ResolutionForAspect(Mode mode, std::string_view aspect) {
             if (mode.width == wide || mode.width == standard || (ultra && mode.width == ultra)) {
                 if (aspect == "21:9") return ultra ? Mode{ultra, mode.height} : Mode{2560, 1080};
                 if (aspect == "4:3") mode.width = standard;
-                if (aspect == "16:9") mode.width = wide;
+                else if (aspect == "16:9") mode.width = wide;
             }
             break;
         }
@@ -153,8 +158,12 @@ struct Option {  // a setting in the settings file, flag or value
 struct IndexedTextureOverlay {
     bool (*matches)(uint32_t width, uint32_t height, const uint8_t* indices, const uint32_t* palette);
     uint32_t (*variant)();  // 0 = original atlas, non-zero = overlay variant to apply
-    void (*apply)(uint8_t* bgra, uint32_t pitch, uint32_t variant);
-    uint32_t (*scale)(uint32_t variant);
+    void (*apply)(uint8_t* bgra, uint32_t pitch);
+    // Optional variant-aware replacement. Scales 1, 2 and 4 are supported.
+    void (*apply_variant)(uint8_t* bgra, uint32_t pitch, uint32_t variant) = nullptr;
+    uint32_t (*scale)(uint32_t variant) = nullptr;
+    // Optional palette adjustment for one indexed texture, shared by its mip levels.
+    void (*map_palette)(const gpu::TextureDesc&, const uint8_t* indices, uint32_t* palette) = nullptr;
 };
 struct ButtonPrompt {
     std::string binding;
@@ -194,8 +203,27 @@ struct GameInfo {
     uint32_t ordered_copy_caller = 0;
     // Guest extent of dedicated offscreen D16 shadow maps to leave unscaled on Vulkan.
     std::pair<uint32_t, uint32_t> native_offscreen_d16_extent{};
+    // Optional title hook for host Hor+ widening aspect (0 = preserve guest aspect) and WVP row0 constant.
+    float (*host_aspect)() = nullptr;
+    int hor_plus_vsc_row = -1;
+    // The title handles viewport projection itself. Leave its uploaded shader constants intact.
+    bool preserve_guest_vs_constants = false;
+    // Run SMAA / FidelityFX CAS on the swap surface right before Present when enabled.
+    bool post_process_on_swap = false;
+    // Optional 3x3 linear-space colour matrix on presented frame; null uses Settings::colour_blind.
+    bool (*frame_colour)(float m[9]) = nullptr;
+    // Optional console language callback (XC_LANGUAGE id); null uses default English.
+    uint32_t (*language)() = nullptr;
+    // Optional hard disk folder override; null uses default.
+    const wchar_t* hdd = nullptr;
+    // Optional portable preparation UI branding; null or empty uses SDK defaults.
+    const char* preparation_header = nullptr;
+    const char* preparation_title = nullptr;
 };
 extern const GameInfo kGame;
+
+// Pauses guest execution, clock and audio when Settings::pause_on_focus_loss is enabled and window is unfocused.
+void WaitForFocus();
 
 // sleeps out the rest of the frame for the fps cap
 void Pace();

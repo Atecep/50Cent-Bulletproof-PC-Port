@@ -3,6 +3,8 @@
 #include "native_menu_state.h"
 #include "graphics_menu.h"
 #if defined(__linux__) || defined(XBE_VK_TARGET)
+#include "app/app.h"
+#include "native_audio_settings.h"
 #include "prompt_bindings.h"
 #include "controller_icons.h"
 #include "linux_gameplay_prompts.h"
@@ -19,6 +21,21 @@ X86_EXTERN_FUNC(__imp__sub_00049F00);
 X86_EXTERN_FUNC(__imp__sub_0004A220);
 X86_EXTERN_FUNC(__imp__sub_000FB700);
 #if defined(__linux__) || defined(XBE_VK_TARGET)
+X86_EXTERN_FUNC(__imp__sub_00025850);
+X86_FUNC(sub_00025850) {
+    constexpr uint32_t activeSettings = 0x323464;
+    bool changed = false;
+    if (ctx.ecx == activeSettings) {
+        const auto caller = R32(ctx.esp);
+        const auto group = R32(ctx.esp + 4);
+        // Slider callbacks hold the current menu event in ESI.
+        const auto event = group == 3 && native_audio::IsSlider(caller) ? R32(ctx.esi) : 0;
+        changed = native_audio::Sync(base + activeSettings, group, caller, event);
+    }
+    __imp__sub_00025850(ctx, base);
+    if (changed) app::Save();
+}
+
 X86_EXTERN_FUNC(__imp__sub_00051B40);
 X86_EXTERN_FUNC(__imp__sub_000FB270);
 X86_EXTERN_FUNC(__imp__sub_000FBAE0);

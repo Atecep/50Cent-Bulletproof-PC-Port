@@ -1,5 +1,6 @@
 // Run through CTest with the dsound_spatial test name.
 #include "audio/dsound_spatial.h"
+#include "audio/downmix.h"
 
 #include <cassert>
 
@@ -10,6 +11,31 @@ static void Near(float actual, float expected) {
 }
 
 int main() {
+    // A 2D input still needs spatial mixing at its CTRL3D output.
+    static_assert(!VoiceMode(0).UsesSpatialMix());
+    static_assert(VoiceMode(0x10).UsesSpatialMix());
+    static_assert(VoiceMode(0x10).has_data);
+    static_assert(VoiceMode(0x400000).use_data);
+    static_assert(!VoiceMode(0x400010).UsesSpatialMix());
+
+    // sound.input: a mono source routed through a CTRL3D mix-in. The
+    // centre slot must not put the dry signal back into both channels.
+    Source distant;
+    distant.position.x = 8;
+    const auto gains = Calculate(Listener{}, distant);
+    float bins[32] = {gains.left, gains.right};
+    for (unsigned bin : {6, 8, 7, 9, 2, 10}) {
+        if (SendRawBin(bin, true, false)) bins[bin] += 1;
+        Near(bins[bin], 0);
+        assert(!SendRawBin(bin, true, true));
+    }
+    const auto pcm = audio::Downmix(bins, false);
+    Near(pcm.left, 0);
+    Near(pcm.right, 0.125f);
+    static_assert(!SendRawBin(4, false, false));
+    static_assert(SendRawBin(4, false, true));
+    static_assert(SendRawBin(10, false, false));
+
     Settings<Listener> listener;
     Settings<Source> buffer, stream;
     auto mix = [&] { return Calculate(listener.current, buffer.current); };

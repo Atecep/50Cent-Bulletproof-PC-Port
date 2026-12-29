@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -11,7 +13,7 @@ namespace d3d::push {
 // All streams of a draw must belong to one fence interval. A fence taken
 // while copying a draw cannot cover the command that will consume it later.
 struct VertexRingCursor {
-    static constexpr uint32_t half = 4u << 20;
+    static constexpr uint32_t half = 8u << 20;
     uint32_t bank = 0, used = 0;
 
     constexpr uint32_t Reserve(uint64_t bytes) {
@@ -23,6 +25,30 @@ struct VertexRingCursor {
         const uint32_t offset = bank * half + used;
         used += uint32_t(bytes);
         return offset;
+    }
+};
+
+// Keep the same two contiguous allocation halves, but retire 2 MiB
+// regions independently. A large draw can span several regions. Seal a
+// region only on the next reservation, after the draw has been recorded.
+struct VertexRingFences {
+    static constexpr uint32_t region = VertexRingCursor::half / 4;
+    std::array<uint32_t, 8> fences{};
+    uint32_t active = 0;
+
+    template<class Backend>
+    uint32_t Acquire(uint32_t offset, uint32_t bytes, Backend& backend) {
+        const uint32_t first = offset / region;
+        const uint32_t end = (offset + bytes - 1) / region + 1;
+        const uint32_t next = (1u << end) - (1u << first);
+        if (next == active) return 0;
+        for (auto bits = active & ~next; bits; bits &= bits - 1)
+            fences[std::countr_zero(bits)] = backend.Fence();
+        uint32_t wait = 0;
+        for (auto bits = next & ~active; bits; bits &= bits - 1)
+            wait = std::max(wait, fences[std::countr_zero(bits)]);
+        active = next;
+        return wait;
     }
 };
 

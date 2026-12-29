@@ -38,9 +38,11 @@ int main() {
     Check(mem::FreeVirtual(address, size, mem::kMemRelease) == 0, "release");
     Check(mem::FreeVirtual(address, size, mem::kMemRelease) == 0xC000009F, "double release");
 
+    Check(mem::kKernelDataSize == 0x00010000u, "kernel data reservation must be 64 KB");
     uint32_t physical_view = mem::AllocContiguous(mem::kPage, 0, 0xffffffffu, 0x4000);
     Check(physical_view != 0 && physical_view % 0x4000 == 0, "aligned contiguous allocation");
     uint32_t physical = mem::PhysicalFromVirtual(physical_view);
+    Check(physical >= mem::kKernelDataSize, "contiguous allocation stays above kernel data");
     mem::Base()[physical_view] = 0xa5;
     Check(mem::Base()[mem::kWriteCombineBase + physical] == 0xa5, "physical alias");
     mem::FreeContiguous(physical_view);

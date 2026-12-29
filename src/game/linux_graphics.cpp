@@ -7,6 +7,7 @@
 #include "xdk/d3d8.h"
 #include "xdk/hle.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -248,11 +249,16 @@ X86_FUNC(sub_00068AD0) {
         return;
     }
 
-    // Scale the corpse timer threshold temporarily per-frame and restore it immediately
-    // so there is no accumulation, level/archetype RespawnTime overrides are preserved,
-    // and cutscenes, pool recycling, and Steal remain untouched.
+    // Cap only the extension. Longer scripted RespawnTime values and
+    // nonpositive thresholds must pass through without a temporary write.
     const uint32_t originalBits = kernel::R32(actor + actorCorpseDurationOffset);
-    const float scaled = std::bit_cast<float>(originalBits) * 18.0f;
+    const float native = std::bit_cast<float>(originalBits);
+    constexpr float maxExtendedSeconds = 30.f;
+    if (!(native > 0.f && native < maxExtendedSeconds)) {
+        __imp__sub_00068AD0(ctx, base);
+        return;
+    }
+    const float scaled = std::max(native, std::min(native * 3.f, maxExtendedSeconds));
     kernel::W32(actor + actorCorpseDurationOffset, std::bit_cast<uint32_t>(scaled));
     __imp__sub_00068AD0(ctx, base);
     kernel::W32(actor + actorCorpseDurationOffset, originalBits);

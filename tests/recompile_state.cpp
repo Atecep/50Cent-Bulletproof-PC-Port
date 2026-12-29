@@ -3,7 +3,18 @@
 #include <cstdio>
 #include <cstdlib>
 
-namespace apu { uint32_t SampleTime() { std::abort(); } }
+namespace apu {
+uint32_t SampleTime() { std::abort(); }
+uint32_t ReadMmio8(uint8_t*, uint32_t) { std::abort(); }
+uint32_t ReadMmio16(uint8_t*, uint32_t) { std::abort(); }
+uint32_t ReadMmio32(uint8_t*, uint32_t) { std::abort(); }
+}
+static unsigned g_debug_calls = 0;
+void x86_debug_service(X86Context& ctx) {
+    assert(ctx.eax == 1 && ctx.ecx == 0x1234);
+    ++g_debug_calls;
+    ctx.eax = 0;
+}
 void x86_icall(X86Context&, uint8_t*, uint32_t) { std::abort(); }
 void x86_trap(X86Context&, uint32_t, const char*) { std::abort(); }
 void x86_kernel(X86Context& ctx, uint8_t* base, uint32_t ordinal) {
@@ -64,4 +75,6 @@ int main() {
     assert(base[24] == 1 && base[94] == 12);
     run(11, 0, 0, 1234);
     assert(base[4] == 255 && !c.fpuOccupied && X86_MEM64(32) == 1234 && X86_MEM16(40) == 65535);
+    run(12, 1, 0, 0x1234);
+    assert(g_debug_calls == 1 && c.eax == 0x1337);
 }

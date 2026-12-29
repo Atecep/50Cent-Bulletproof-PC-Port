@@ -13,6 +13,10 @@
 
 namespace fs = std::filesystem;
 
+namespace kernel {
+const char* OrdinalName(uint32_t ordinal);  // runtime/kernel/ordinals.cpp
+}
+
 static uint32_t ParseAddr(std::string_view s) { return uint32_t(std::stoul(std::string(s), nullptr, 0)); }
 
 static std::optional<int64_t> Num(const toml::table* t, const char* key) {
@@ -159,9 +163,11 @@ static bool LoadConfig(const fs::path& path, Config& cfg, const fs::path& xdk_di
             std::vector<std::string> locs;
             for (auto& x : *a) {
                 std::string s = x.value<std::string>().value_or("");
-                static const std::set<std::string> known{"stack", "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"};
-                if (!known.count(s)) return fail("\"" + s + "\" is not stack, eax, ebx, ecx, edx, esi, edi or ebp");
-                if (s != "stack" && std::count(locs.begin(), locs.end(), s)) return fail(s + " holds two arguments");
+                static const std::set<std::string> known{"stack", "skip", "eax", "ebx", "ecx", "edx", "esi", "edi",
+                                                         "ebp"};
+                if (!known.count(s)) return fail("\"" + s + "\" is not a register, stack or skip");
+                bool slot = s == "stack" || s == "skip";
+                if (!slot && std::count(locs.begin(), locs.end(), s)) return fail(s + " holds two arguments");
                 locs.push_back(s);
             }
             cfg.abi[name] = locs;
@@ -209,6 +215,24 @@ static bool LoadConfig(const fs::path& path, Config& cfg, const fs::path& xdk_di
     return true;
 }
 
+// The fixed fastcall uploads one vector from EDX and returns without popping
+// arguments. Keep the counted default for tail calls and ret 4 implementations.
+static void InferVertexConstantAbi(Config& cfg, const Analysis& an) {
+    constexpr auto name = "D3DDevice_SetVertexShaderConstant1Fast";
+    auto sym = cfg.symbols.find(name);
+    if (cfg.abi.count(name) || sym == cfg.symbols.end() || !sym->second) return;
+    bool fixed = false;
+    for (auto va : an.Body(sym->second)) {
+        const auto* insn = an.InsnAt(va);
+        if (!insn || insn->flow != Flow::Ret) continue;
+        ZydisDecodedInstruction in;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!an.Decode(va, in, ops) || in.operand_count_visible != 0) return;
+        fixed = true;
+    }
+    if (fixed) cfg.abi[name] = {"ecx", "edx"};
+}
+
 // overrides that analysis could not apply are config mistakes
 static bool CheckOverrides(const Analysis& an) {
     bool ok = true;
@@ -232,6 +256,14 @@ static bool CheckOverrides(const Analysis& an) {
     return ok;
 }
 
+// Populate missing bindings with zero so a title only has to declare its matches.
+static void SeedRuntimeBindings(Config& cfg) {
+#define HLE_SYMBOL(name) cfg.symbols.try_emplace(#name, 0);
+#define HLE_DATA(name) cfg.data.try_emplace(#name, 0);
+#include "runtime_bindings.inc"
+#undef HLE_DATA
+#undef HLE_SYMBOL
+}
 
 // Query the same decoded CFG and overrides used by compilation. No generated
 // files are opened in this mode. Input and output addresses are decimal.
@@ -285,14 +317,64 @@ static int Diagnose(const Analysis& an) {
     return 0;
 }
 
+// ordinals the host's sources register
+static std::set<uint32_t> HostExports(const fs::path& sources) {
+    std::set<uint32_t> exports;
+    for (auto& e : fs::directory_iterator(sources)) {
+        if (e.path().extension() != ".cpp") continue;
+        std::ifstream f(e.path(), std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        for (std::string macro : {"KERNEL_EXPORT(", "KERNEL_FASTCALL(", "KERNEL_DATA(", "RegisterExport("})
+            for (size_t at = text.find(macro); at != std::string::npos; at = text.find(macro, at + 1))
+                exports.insert(uint32_t(std::strtoul(text.c_str() + at + macro.size(), nullptr, 0)));
+    }
+    return exports;
+}
+
+// kernel imports the host does not have, with the first few instructions using each
+static void ReportMissingImports(const Analysis& an, const fs::path& xdk_dir, const fs::path& kernel_dir) {
+    constexpr size_t kUses = 3;
+    fs::path sources = kernel_dir.empty() ? (xdk_dir.parent_path() / "runtime" / "kernel") : kernel_dir;
+    if (sources.empty() || !fs::is_directory(sources)) return;  // external XDK dir or player's PC without SDK
+    std::set<uint32_t> exports = HostExports(sources);
+    std::map<uint32_t, std::set<uint32_t>> missing;  // by slot
+    uint32_t import = 0;
+    for (uint32_t slot = an.img.kernel_thunk; an.img.Read32(slot, import) && import; slot += 4)
+        if (!exports.count(import & 0x7FFFFFFF)) missing[slot];
+    if (missing.empty()) return;
+    for (auto& [va, unused] : an.insns_) {
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!an.Decode(va, insn, ops)) continue;
+        for (uint32_t i = 0; i < insn.operand_count_visible; i++) {
+            if (ops[i].type != ZYDIS_OPERAND_TYPE_MEMORY || ops[i].mem.base != ZYDIS_REGISTER_NONE) continue;
+            auto slot = missing.find(uint32_t(ops[i].mem.disp.value));
+            if (slot != missing.end()) slot->second.insert(va);
+        }
+    }
+    std::fprintf(stderr, "kernel functions the SDK does not have yet, the game crashes if it calls one:\n");
+    for (auto& [slot, uses] : missing) {
+        an.img.Read32(slot, import);
+        std::fprintf(stderr, "  %u %s, used at", import & 0x7FFFFFFF, kernel::OrdinalName(import & 0x7FFFFFFF));
+        size_t shown = 0;
+        for (uint32_t va : uses)
+            if (shown++ < kUses) std::fprintf(stderr, " %08X", va);
+        std::fprintf(stderr, "\n");
+    }
+}
+
 int main(int argc, char** argv) try {
     std::vector<std::string> args;
     fs::path xdk_dir;
+    fs::path kernel_dir;
     fs::path symbols_out;
     bool usage = false, diagnose = false;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--xdk")) {
             if (++i < argc) xdk_dir = argv[i];
+            else usage = true;
+        } else if (!std::strcmp(argv[i], "--kernel-dir")) {
+            if (++i < argc) kernel_dir = argv[i];
             else usage = true;
         } else if (!std::strcmp(argv[i], "--diagnose")) {
             diagnose = true;
@@ -304,12 +386,13 @@ int main(int argc, char** argv) try {
         }
     }
     if (args.empty() || usage || (diagnose && !symbols_out.empty())) {
-        std::fprintf(stderr, "usage: xbe_recomp <config.toml> [xbe override] [out override] [--xdk <SDK xdk folder>] [--image-symbols-only <dir>] [--diagnose]\n");
+        std::fprintf(stderr, "usage: xbe_recomp <config.toml> [xbe override] [out override] [--xdk <SDK xdk folder>] [--kernel-dir <runtime/kernel>] [--image-symbols-only <dir>] [--diagnose]\n");
         return 1;
     }
     Config cfg;
     fs::path cfg_path = args[0];
     if (!LoadConfig(cfg_path, cfg, xdk_dir)) return 1;
+    if (!xdk_dir.empty()) SeedRuntimeBindings(cfg);
     for (auto& [name, locs] : cfg.abi)
         if (!cfg.symbols.count(name)) {
             std::fprintf(stderr, "%s: [abi] %s is not a [symbols] name\n", args[0].c_str(), name.c_str());
@@ -318,7 +401,7 @@ int main(int argc, char** argv) try {
     if (!symbols_out.empty()) {
         fs::create_directories(symbols_out);
         WriteImageSymbols(cfg, symbols_out);
-        return 0;
+        return WriteInstructionHooks(cfg, symbols_out) ? 0 : 1;
     }
     fs::path root = cfg_path.parent_path().parent_path();  // the config sits in <game>/config
     fs::path xbe_path = args.size() > 1 ? fs::path(args[1]) : root / cfg.xbe_path;
@@ -346,8 +429,10 @@ int main(int argc, char** argv) try {
 
     Analysis an(img, cfg);
     an.Run();
+    InferVertexConstantAbi(cfg, an);
     if (!CheckOverrides(an)) return 1;
     if (diagnose) return Diagnose(an);
+    ReportMissingImports(an, xdk_dir, kernel_dir);
     fs::create_directories(out_dir);
     CodeGen gen(an, out_dir);
     return gen.Run() ? 0 : 1;

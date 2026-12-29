@@ -20,6 +20,8 @@ docs/DISTRIBUTION.md
 docs/INPUT_REPLAY.md
 docs/KNOWN_ISSUES.md
 docs/LICENSING.md
+docs/images/cover.png
+docs/images/gameplay.png
 inspect_xbe.py
 recomplauncher.json
 resources/controller/buttons_PlayStation_overlay_4x.png
@@ -36,11 +38,14 @@ sdk/linux/LICENSE
 sdk/linux/README.md
 sdk/linux/THIRD_PARTY.txt
 sdk/linux/cmake/GuestBridge.cmake
+sdk/linux/cmake/StageCompiler.cmake
 sdk/linux/cmake/XbeRecomp.cmake
 sdk/linux/cmake/windows_guest/ucrt-heap.def
 sdk/linux/cmake/windows_guest/ucrt-math.def
 sdk/linux/cmake/windows_guest/vcruntime.def
 sdk/linux/runtime/app/app.h
+sdk/linux/runtime/app/colour_blind.h
+sdk/linux/runtime/app/focus_pause.cpp
 sdk/linux/runtime/app/game_files.cpp
 sdk/linux/runtime/app/handover.cpp
 sdk/linux/runtime/app/image_decode.cpp
@@ -57,12 +62,16 @@ sdk/linux/runtime/app/system_info.cpp
 sdk/linux/runtime/app/userdata.cpp
 sdk/linux/runtime/audio/apu_clock.cpp
 sdk/linux/runtime/audio/apu_clock.h
+sdk/linux/runtime/audio/apu_window.cpp
+sdk/linux/runtime/audio/apu_window.h
 sdk/linux/runtime/audio/audio.h
 sdk/linux/runtime/audio/capture.h
+sdk/linux/runtime/audio/downmix.h
 sdk/linux/runtime/audio/dsound_spatial.h
 sdk/linux/runtime/audio/dsound_voice.h
 sdk/linux/runtime/audio/pull_timing.h
 sdk/linux/runtime/audio/sdl_audio.cpp
+sdk/linux/runtime/audio/sub_filter.h
 sdk/linux/runtime/core/crash_signal.h
 sdk/linux/runtime/core/desktop_input.cpp
 sdk/linux/runtime/core/desktop_input.h
@@ -117,6 +126,7 @@ sdk/linux/runtime/kernel/disc.h
 sdk/linux/runtime/kernel/dvd_scsi.h
 sdk/linux/runtime/kernel/exports.h
 sdk/linux/runtime/kernel/files.cpp
+sdk/linux/runtime/kernel/guest_time.cpp
 sdk/linux/runtime/kernel/iocp.cpp
 sdk/linux/runtime/kernel/kernel.h
 sdk/linux/runtime/kernel/memory.cpp
@@ -132,9 +142,17 @@ sdk/linux/runtime/xdk/crt_math.cpp
 sdk/linux/runtime/xdk/d3d8.cpp
 sdk/linux/runtime/xdk/d3d8.h
 sdk/linux/runtime/xdk/dsound.cpp
+sdk/linux/runtime/xdk/dsp_image.cpp
+sdk/linux/runtime/xdk/dsp_image.h
 sdk/linux/runtime/xdk/hle.h
+sdk/linux/runtime/xdk/hrtf.h
 sdk/linux/runtime/xdk/layout.h
+sdk/linux/runtime/xdk/library_table.h
 sdk/linux/runtime/xdk/push_buffer.h
+sdk/linux/runtime/xdk/resampler.h
+sdk/linux/runtime/xdk/voice_envelope.h
+sdk/linux/runtime/xdk/voice_filter.h
+sdk/linux/runtime/xdk/voice_lfo.h
 sdk/linux/runtime/xdk/winsock_compat.h
 sdk/linux/runtime/xdk/xapi.cpp
 sdk/linux/runtime/xdk/xnet.cpp
@@ -149,6 +167,7 @@ sdk/linux/tools/recomp/codegen_emit.cpp
 sdk/linux/tools/recomp/codegen_fp.cpp
 sdk/linux/tools/recomp/codegen_int.cpp
 sdk/linux/tools/recomp/main.cpp
+sdk/linux/tools/recomp/runtime_bindings.inc
 sdk/linux/tools/runtime_coverage.py
 sdk/linux/tools/symbols/main.cpp
 sdk/linux/tools/symbols/xbe2pe.py
@@ -159,6 +178,10 @@ sdk/runtime/cpu/freestanding/limits
 sdk/runtime/cpu/freestanding/type_traits
 sdk/tools/LLVM-LICENSE.txt
 sdk/xdk/5849/layout.toml
+sdk/xdk/5849/ltcg_1.toml
+sdk/xdk/5849/ltcg_2.toml
+sdk/xdk/5849/ltcg_3.toml
+sdk/xdk/5849/ltcg_4.toml
 sdk/xdk/5849/signatures.toml
 src/common/bulletproof_metadata.h.in
 src/common/bulletproof_version.rc.in
@@ -181,6 +204,7 @@ src/game/linux_graphics.cpp
 src/game/linux_mouse_camera.cpp
 src/game/linux_video.cpp
 src/game/linux_weapon_selector.cpp
+src/game/native_audio_settings.h
 src/game/native_menu_state.h
 src/game/native_video_menu.cpp
 src/game/nwfsx_idle.cpp
@@ -190,6 +214,7 @@ src/game/stair_contact.cpp
 src/game/stair_contact.h
 src/game/timing_telemetry.cpp
 src/game/timing_telemetry.h
+src/game/typography.h
 src/game/video_frame_snapshot.h
 tests/CMakeLists.txt
 tests/apu_mmio.cpp
@@ -198,6 +223,7 @@ tests/d3d_depth_state.cpp
 tests/desktop_input_test.cpp
 tests/disc_smoke.cpp
 tests/dsound_packets.cpp
+tests/dsound_phase4.cpp
 tests/dsound_spatial.cpp
 tests/dsound_voice.cpp
 tests/dvd_scsi.cpp
@@ -208,6 +234,9 @@ tests/kernel_dispatch.cpp
 tests/l3_crouch_test.cpp
 tests/input_movie.cpp
 tests/native_menu_state.cpp
+tests/png_decode.cpp
+tests/portable_abi.cpp
+tests/portable_insn_hooks.py
 tests/push_buffer.cpp
 tests/recompile_state.cpp
 tests/recompile_state.py
@@ -227,6 +256,7 @@ tests/vulkan_pipeline_key.cpp
 tests/vulkan_visibility_points.cpp
 tests/worker_sync.cpp
 tests/xapi_pad.cpp
+tests/xdk_symbols.py
 tools/ci/audit_package.py
 tools/ci/build-dxc.ps1
 tools/ci/build-windows.ps1
@@ -234,6 +264,7 @@ tools/ci/bundle_gnu_sources.py
 tools/ci/fetch_sources.py
 tools/ci/linux-tests.sh
 tools/ci/release_policy.py
+tools/ci/test_audit_package.py
 tools/ci/test_gnu_sources.py
 tools/ci/test_release_policy.py
 tools/ci/write_title.py

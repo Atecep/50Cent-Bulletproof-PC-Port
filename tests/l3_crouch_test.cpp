@@ -133,7 +133,16 @@ int main() {
     atlas.fill(0xA7);
     std::array<uint8_t, controller_icons::kWidth * controller_icons::kHeight * 4> overlay{};
     overlay[(32 * controller_icons::kWidth + 160) * 4 + 3] = 0xFF;
+    // Opposite D-pad directions occupy corresponding rows in each column.
+    for (int i = 10; i < 14; ++i) {
+        const auto rect = controller_icons::kRects[i];
+        assert(rect.width == 32 && rect.x == (i < 12 ? 32 : 0));
+        assert(rect.y == (i % 2) * 32);
+        overlay[(rect.y * controller_icons::kWidth + rect.x) * 4] = i;
+    }
     controller_icons::Apply(atlas.data(), pitch, overlay.data());
+    assert(atlas[0] == 12 && atlas[32 * pitch] == 13);
+    assert(atlas[128] == 10 && atlas[32 * pitch + 128] == 11);
     assert(atlas[32 * pitch + 160 * 4 + 3] == 0xFF);
     assert(atlas[32 * pitch + 161 * 4 + 3] == 0x00);
     assert(atlas[32 * pitch + 255 * 4 + 3] == 0x00);

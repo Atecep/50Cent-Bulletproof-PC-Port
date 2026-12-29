@@ -7,6 +7,9 @@
 
 namespace gpu {
 
+// Host fetch width (including padding for three-component packed formats).
+uint32_t VertexFetchBytes(uint32_t type);
+
 enum class Topology : uint8_t { Points, Lines, Triangles };
 
 // how the vertex shader finishes an element the input assembler reads raw, 4 bits per register in Assembled::decode

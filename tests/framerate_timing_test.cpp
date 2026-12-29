@@ -16,6 +16,7 @@ X86_FUNC(sub_0008F770);
 uint8_t* kernel::g_base = nullptr;
 
 uint32_t apu::SampleTime() { std::abort(); }
+uint32_t apu::ReadMmio32(uint8_t*, uint32_t) { std::abort(); }
 
 int main() {
     std::vector<uint8_t> memory(0x400000);

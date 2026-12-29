@@ -257,8 +257,8 @@ public:
     void SyncLate(uint32_t data, uint32_t size) override {
         if (!inner_->DeliverLate(data, size)) {
             if (diag::Perf()) LOG_FIRST(16, "render thread: no finished copy of %08X for a NOOVERWRITE lock, reading it back now", data);
-            written_.insert(data);
-            ReadBack(data, true, size);
+            // guest memory is current for a surface the GPU never drew; preserve Cross's written_ semantics
+            if (written_.count(data)) ReadBack(data, true, size);
         }
         Cmd c{Op::RecordLate};
         c.a = data;
@@ -492,6 +492,7 @@ private:
     }
 
     void Run() {
+        state_.dirty.vertexRevision = 1;
 #if defined(_WIN32)
         using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
         if (auto set = reinterpret_cast<SetDescription>(
@@ -547,6 +548,11 @@ private:
                 for (const uint8_t* p = data; p < data + c.size;) {
                     uint32_t head[2];
                     std::memcpy(head, p, 8);
+                    // Only the worker applies these deltas. Account for
+                    // partial blocks and changes sent before a non-draw op.
+                    const size_t start = At(state_, &state_.vsc);
+                    if (head[0] < start + sizeof(state_.vsc) && head[0] + head[1] > start)
+                        ++state_.dirty.vertexRevision;
                     std::memcpy(s + head[0], p + 8, head[1]);
                     p += 8 + head[1];
                 }

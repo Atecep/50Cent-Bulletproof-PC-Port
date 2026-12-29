@@ -1,5 +1,5 @@
 #pragma once
-// Opt-in diagnostic only: interleaved stereo float32 LE at mixer rate (48 kHz).
+// Opt-in diagnostic only: interleaved float32 LE (six channels for *6, stereo otherwise) at mixer rate (48 kHz).
 // Files are process-lifetime and created only under XBE_AUDIO_CAPTURE.
 #include <chrono>
 #include <cstdio>
@@ -27,18 +27,23 @@ struct Capture {
         controls = std::fopen((directory+"/controls.csv").c_str(),"w");
         if (controls) std::fputs("ns,event,obj,render_pos,reported_pos,value\n",controls);
     }
-    void Write(const std::string& name,const float* pcm) {
+    void Write(const std::string& name,const float* pcm, uint32_t channels = 2) {
         auto& file = files[name];
         if (!file) file = std::fopen((directory+"/"+name+".f32").c_str(),"wb");
         if (file) {
-            std::fseek(file,long(frame*2*sizeof(float)),SEEK_SET);
-            std::fwrite(pcm,sizeof(float),count*2,file);
-            if (frame%48000==0) std::fflush(file);
+            std::fseek(file,long(frame*channels*sizeof(float)),SEEK_SET);
+            std::fwrite(pcm,sizeof(float),count*channels,file);
+            // The runtime can exit without flushing libc streams. Keep complete pulls.
+            std::fflush(file);
         }
     }
     template<class V> void Voice(const V& v, float g[2][2]) {
         if (events) std::fprintf(events,"%llu,%llu,%u,voice,%u,%u,%u,%u,%u,%u,%u,%u,%.9f,%.9g,%.9g,%u,%.9g,%.9g,%.9g,%.9g\n",
             (unsigned long long)Now(),(unsigned long long)frame,count,v.obj,v.data,v.tag,v.bits,v.channels,v.align,v.rate,v.freq,v.pos,v.volume,v.headroom,v.output,g[0][0],g[0][1],g[1][0],g[1][1]);
+    }
+    void Route(uint32_t obj, float side, float up, float l, float r, float center, bool dsp) {
+        if (events) std::fprintf(events,"%llu,%llu,%u,ears,%u,%g,%g,%g,%g,%g,%d\n",
+            (unsigned long long)Now(),(unsigned long long)frame,count,obj,side,up,l,r,center,int(dsp));
     }
     void Pull(int requested,int supplied) {
         if (events) std::fprintf(events,"%llu,%llu,%u,pull,%d,%d\n",(unsigned long long)Now(),(unsigned long long)frame,count,requested,supplied);

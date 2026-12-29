@@ -19,6 +19,7 @@ bool InitRecording();
 void AdvanceFrame();
 
 void Init();  // window thread, before boot
+bool AnyController();  // one is connected
 void DeviceChanged(uint32_t id, bool added);  // window thread, SDL gamepad hotplug events
 // the controller on that port, then GameInfo::pad
 Pad Poll(int port);

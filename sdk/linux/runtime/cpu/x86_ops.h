@@ -7,6 +7,7 @@
 
 #include "x86_context.h"
 #include "audio/apu_clock.h"
+#include "audio/apu_window.h"
 
 typedef uint16_t __attribute__((aligned(1), may_alias)) x86_u16u;
 typedef uint32_t __attribute__((aligned(1), may_alias)) x86_u32u;
@@ -22,11 +23,29 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 #define X86_MEMF64(a) (*(x86_f64u*)(base + (uint32_t)(a)))
 #define X86_PTR(T, a) ((T*)(base + (uint32_t)(a)))
 
-// Only the implemented MMIO register is intercepted. Unknown hardware addresses
-// remain protected; stores and read/modify/write lvalues keep their normal path.
+// Reads inside the emulated hardware windows route to the apu::ReadMmio*() helpers, which serve the
+// implemented registers by value and read the rest from the committed window RAM; addresses outside them
+// remain protected. Generated code routes every 8-, 16- and 32-bit memory read through these helpers so no
+// access width can bypass the register rules. Stores and read/modify/write lvalues keep their raw path.
 inline uint32_t x86_read32(uint8_t* base, uint32_t address) {
-    if (__builtin_expect(address == apu::kSampleCounter, 0)) return apu::SampleTime();
+    if (__builtin_expect(address - apu::kInterceptBase < apu::kInterceptEnd - apu::kInterceptBase, 0)) {
+        return apu::ReadMmio32(base, address);
+    }
     return X86_MEM32(address);
+}
+
+inline uint32_t x86_read8(uint8_t* base, uint32_t address) {
+    if (__builtin_expect(address - apu::kInterceptBase < apu::kInterceptEnd - apu::kInterceptBase, 0)) {
+        return apu::ReadMmio8(base, address);
+    }
+    return X86_MEM8(address);
+}
+
+inline uint32_t x86_read16(uint8_t* base, uint32_t address) {
+    if (__builtin_expect(address - apu::kInterceptBase < apu::kInterceptEnd - apu::kInterceptBase, 0)) {
+        return apu::ReadMmio16(base, address);
+    }
+    return X86_MEM16(address);
 }
 
 #define X86_FUNC(name) extern "C" void name(X86Context& __restrict ctx, uint8_t* base)
@@ -65,6 +84,8 @@ void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r);
 void x86_kernel(X86Context& ctx, uint8_t* base, uint32_t ordinal);
 [[noreturn]] void x86_trap(X86Context& ctx, uint32_t va, const char* what);
 void x86_priv(X86Context& ctx, uint32_t va, const char* what);
+// int 0x2D, the kernel's debug service: eax 1 prints the ANSI_STRING at ecx
+void x86_debug_service(X86Context& ctx);
 uint32_t x86_trace(X86Context& ctx, uint32_t va, uint32_t ret);  // ret 0 on entry, returns the return address
 uint64_t x86_rdtsc();
 void x86_cpuid(X86Context& ctx);

@@ -20,11 +20,12 @@ struct TexInfo {
 };
 enum : uint8_t {
     kTexWide = 4,  // an upscaled target shrunk by the pass: each tap averaged over console texels
+    kTexSign = 16, // times TextureDesc::sign, bits 4 to 7
 };
 
 struct PixelKey {
     uint32_t programmable = 0;
-    // combiners, straight from D3DPIXELSHADERDEF
+    // combiners, D3DPIXELSHADERDEF words as the registers hold them
     uint32_t count = 0, rgb_in[8] = {}, rgb_out[8] = {}, a_in[8] = {}, a_out[8] = {}, final_abcd = 0, final_efg = 0;
     uint32_t tex_modes = 0, dot_mapping = 0, input_texture = 0, compare_mode = 0;
     // fixed function stages: colorop, arg1, arg2, arg0, alphaop, arg1, arg2, arg0, result
@@ -52,6 +53,8 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]);
 // decode: VertexDecode per register, 4 bits each, for elements the input assembler hands over raw
 std::string VertexProgramHlsl(const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode = 0,
                               PointShader point = PointShader::None, std::string_view epilogue = {});
+// true when the bound vertex program computes a texture coordinate, false when it only copies input registers to them
+bool ProgramMovesTexcoords(const State& s);
 // fixed function vertex state a shader is built for
 struct FixedKey {
     uint32_t light = 0;    // bit 0 lighting, 1 specular, 2 local viewer, 3 normalize, 4 range fog, D3DMCS from bit 8:
@@ -81,6 +84,9 @@ struct ShaderHooks {
     // Per-draw specialization of Fetched for ordinary guest textures.
     // All bits except kTexWide enter the pixel shader cache key via TexInfo::flags.
     virtual uint8_t TextureFlags(const State&, int, const TextureDesc&) const { return 0; }
+    // Optional specialization for a matched HD indexed overlay on stage zero.
+    // The title can supply per-draw parameters in DrawConstants::ext.
+    virtual uint8_t OverlayFlags(const State&, const TextureDesc&, float, float (&)[4]) const { return 0; }
     // after stage i's fetch
     virtual std::string Fetched(const TexInfo&, int) const { return {}; }
     // Optional title code before programmable vertex outputs are packed. Use static storage.
@@ -115,6 +121,8 @@ struct DrawConstants {
     float lt[8][7][4];   // per light: diffuse, specular, ambient, position range, direction falloff, attenuation, cos theta/2 phi/2
     float uvrect[4][4];  // per stage: the draw's texcoord rect inset by half a texel (min xy, max xy), all zero when unused
     float clipZ[4];      // projection Z row before viewport depth mapping
+    // State::attr; must precede dynamically appended pointData/coverage/wParams in kCommonTail.
+    std::array<std::array<float, 4>, 16> attr = UnsetAttributes();
     float point[4];      // register size and programmable size selection, declared for point shaders only
     float coverage[4];   // inverse sample grid scale xy, guest horizontal origin, raw mask bits
     float wParams[4];   // W scale, origin, constant and slope offsets

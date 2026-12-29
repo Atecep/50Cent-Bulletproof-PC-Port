@@ -47,6 +47,8 @@ struct VulkanHandles {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
 };
 VulkanHandles GetVulkanHandles();
+// Excludes concurrent queue operations while the device drains.
+VkResult WaitForVulkanIdle(VkDevice device);
 
 }  // namespace gpu
 

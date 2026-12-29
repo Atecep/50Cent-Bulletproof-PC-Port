@@ -56,10 +56,10 @@ void SetCursorVisible(bool visible);
 bool CursorVisible();
 
 // HDR capability of the display the window is on, honestly reported.
-// On Linux there is no HDR output path in this build: QueryHdr() always
+// On the Vulkan build there is no HDR output path yet: QueryHdr() always
 // returns capable=false with why naming that, so app::Hdr() never claims
-// an HDR swap chain that does not exist. On Windows it mirrors the status
-// the renderer published through app::SetHdr().
+// an HDR swap chain that does not exist. On the legacy D3D12 build it mirrors
+// the status the renderer published through app::SetHdr().
 struct HdrInfo {
     bool capable = false;       // the display can show HDR at all
     bool active = false;        // the current swap chain is HDR

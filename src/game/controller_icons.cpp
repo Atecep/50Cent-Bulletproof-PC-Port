@@ -375,7 +375,7 @@ void DrawKeyboardIcons(std::span<const app::ButtonPrompt> prompts) {
 #endif
 }
 
-const app::IndexedTextureOverlay kOverlay{Matches, ActiveVariant, ApplyOverlay,
+const app::IndexedTextureOverlay kOverlay{Matches, ActiveVariant, nullptr, ApplyOverlay,
     [](uint32_t variant) -> uint32_t { return variant >= kKeyboard ? keyScale : variant != kNone ? controllerScale : 1; }};
 
 }  // namespace controller_icons

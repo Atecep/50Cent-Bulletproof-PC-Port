@@ -18,6 +18,21 @@ int main() {
     Check(ring.Reserve(half) == 0 && ring.bank == 0);
     Check(ring.Reserve(64) == half && ring.bank == 1);
 
+    struct Backend {
+        uint32_t batch = 1;
+        uint32_t Fence() const { return batch; }
+    } backend;
+    VertexRingFences fences;
+    constexpr auto region = VertexRingFences::region;
+    Check(!fences.Acquire(0, region + 64, backend));
+    Check(!fences.Acquire(region + 64, 64, backend)); // seal region zero only
+    ++backend.batch;
+    Check(!fences.Acquire(half, half, backend));
+    ++backend.batch;
+    Check(fences.Acquire(0, 64, backend) == 1);
+    Check(fences.Acquire(64, region, backend) == 2);
+    Check(fences.Acquire(half, half, backend) == 3);
+
     std::array<uint32_t, 7> commands{0x00081720, 1, 2, 0x40081800, 3, 4, 0x000417FC};
     std::span<const uint32_t> words(commands);
     Packet packet;

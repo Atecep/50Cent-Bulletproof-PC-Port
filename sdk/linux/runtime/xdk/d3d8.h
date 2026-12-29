@@ -15,5 +15,7 @@ void SetPalette(uint32_t stage, uint32_t palette);
 uint32_t ExchangeWorldAnisotropy(uint32_t level);
 void SharpenWorld(uint32_t percent, bool smaa = false);
 float ExchangeDrawHorizontalScale(float scale);
+// Bypass automatic widescreen centering for draws in guest pixel coordinates.
+bool ExchangeGuestScreenSpace(bool enabled);
 
 }  // namespace d3d

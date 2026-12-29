@@ -44,10 +44,24 @@ if(WINDOWS_GUEST)
     foreach(name IN LISTS definitions)
         file(APPEND "${OUTPUT}" "X86_EXTERN_FUNC(${name});\n")
     endforeach()
+    file(APPEND "${OUTPUT}"
+        "#define XBE_INSN_HOOK_VOID(name) void name(X86Context&, uint8_t*);\n"
+        "#define XBE_INSN_HOOK_BOOL(name) bool name(X86Context&, uint8_t*);\n"
+        "#include \"insn_hooks.inc\"\n"
+        "#undef XBE_INSN_HOOK_VOID\n"
+        "#undef XBE_INSN_HOOK_BOOL\n")
     file(APPEND "${OUTPUT}" "\nconst PortableGuestServices& GuestHostServices() {\n    static X86Func* const hooks[] = {\n"
         "#define XBE_GUEST_HOOK(name) name,\n#include \"guest_hook_list.inc\"\n#undef XBE_GUEST_HOOK\n    };\n"
+        "    static const X86InsnHookVoid insn_void_hooks[] = {\n"
+        "#define XBE_INSN_HOOK_VOID(name) name,\n#include \"insn_hooks.inc\"\n#undef XBE_INSN_HOOK_VOID\n#undef XBE_INSN_HOOK_BOOL\n        nullptr,\n    };\n"
+        "    static const X86InsnHookBool insn_bool_hooks[] = {\n"
+        "#define XBE_INSN_HOOK_BOOL(name) name,\n#include \"insn_hooks.inc\"\n#undef XBE_INSN_HOOK_VOID\n#undef XBE_INSN_HOOK_BOOL\n        nullptr,\n    };\n"
         "    static const PortableGuestServices services{x86_icall, x86_resume, x86_kernel, x86_trap,\n"
-        "        x86_priv, x86_trace, x86_rdtsc, x86_cpuid, apu::SampleTime, hooks, sizeof(hooks) / sizeof(*hooks)};\n"
+        "        x86_priv, x86_debug_service, x86_trace, x86_rdtsc, x86_cpuid, apu::SampleTime,\n"
+        "        apu::ReadMmio8, apu::ReadMmio16, apu::ReadMmio32, hooks, sizeof(hooks) / sizeof(*hooks),\n"
+        "        insn_void_hooks, uint32_t(sizeof(insn_void_hooks) / sizeof(*insn_void_hooks) - 1),\n"
+        "        insn_bool_hooks, uint32_t(sizeof(insn_bool_hooks) / sizeof(*insn_bool_hooks) - 1),\n"
+        "        uint64_t(XBE_INSN_HOOK_HASH)};\n"
         "    return services;\n}\n")
     foreach(name IN LISTS imports)
         file(APPEND "${OUTPUT}" "static X86Func* ptr_${name};\n"
@@ -61,7 +75,24 @@ if(WINDOWS_GUEST)
     write_guest_publication()
     return()
 endif()
-file(WRITE "${OUTPUT}" "#include \"cpu/x86_ops.h\"\n#include <dlfcn.h>\n#include <cstdio>\n#include <functional>\n\n")
+file(WRITE "${OUTPUT}" "#include \"app/portable_guest_abi.h\"\n#include <dlfcn.h>\n#include <cstdio>\n#include <functional>\n\n"
+    "#define XBE_INSN_HOOK_VOID(name) void name(X86Context&, uint8_t*);\n"
+    "#define XBE_INSN_HOOK_BOOL(name) bool name(X86Context&, uint8_t*);\n"
+    "#include \"insn_hooks.inc\"\n"
+    "#undef XBE_INSN_HOOK_VOID\n"
+    "#undef XBE_INSN_HOOK_BOOL\n\n"
+    "const PortableGuestServices& GuestHostServices() {\n"
+    "    static const X86InsnHookVoid insn_void_hooks[] = {\n"
+    "#define XBE_INSN_HOOK_VOID(name) name,\n#include \"insn_hooks.inc\"\n#undef XBE_INSN_HOOK_VOID\n#undef XBE_INSN_HOOK_BOOL\n        nullptr,\n    };\n"
+    "    static const X86InsnHookBool insn_bool_hooks[] = {\n"
+    "#define XBE_INSN_HOOK_BOOL(name) name,\n#include \"insn_hooks.inc\"\n#undef XBE_INSN_HOOK_VOID\n#undef XBE_INSN_HOOK_BOOL\n        nullptr,\n    };\n"
+    "    static const PortableGuestServices services{x86_icall, x86_resume, x86_kernel, x86_trap,\n"
+    "        x86_priv, x86_debug_service, x86_trace, x86_rdtsc, x86_cpuid, apu::SampleTime,\n"
+    "        apu::ReadMmio8, apu::ReadMmio16, apu::ReadMmio32, nullptr, 0,\n"
+    "        insn_void_hooks, uint32_t(sizeof(insn_void_hooks) / sizeof(*insn_void_hooks) - 1),\n"
+    "        insn_bool_hooks, uint32_t(sizeof(insn_bool_hooks) / sizeof(*insn_bool_hooks) - 1),\n"
+    "        uint64_t(XBE_INSN_HOOK_HASH)};\n"
+    "    return services;\n}\n\n")
 foreach(name IN LISTS imports)
     file(APPEND "${OUTPUT}" "static X86Func* ptr_${name};\n"
          "__attribute__((visibility(\"hidden\"))) X86_FUNC(${name}) { ptr_${name}(ctx, base); }\n")

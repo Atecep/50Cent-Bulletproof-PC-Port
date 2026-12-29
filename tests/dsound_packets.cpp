@@ -3,6 +3,8 @@
 
 #include <array>
 #include <iostream>
+X86_FUNC(GUEST_ORIG(CDirectSoundStream_Release)) { std::abort(); }
+namespace audio { bool IsSurround() { return false; } }
 
 static std::vector<uint32_t> callbacks;
 namespace kernel {
@@ -157,7 +159,7 @@ int main() {
               g_done[2].packet_context == 0x830, "release completes callbacks once in queue order");
     kernel::W32(ctx.esp + 8, 0x838);
     str_GetStatus(stream, kernel::Args{ctx});
-    Check(kernel::R32(0x838) == 1, "finished stream accepts new packets");
+    Check(kernel::R32(0x838) == 0x80001, "finished envelope accepts new packets and reports completion");
     queuePacket(0x840, 1024);
     Render(mix, 512);
     Check(mix[0] == 0.5f && stream.eg[1].phase == Voice::Envelope::Sustain,

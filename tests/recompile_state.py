@@ -18,7 +18,8 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     data[4096:4103] = bytes.fromhex('ff 24 b5 c0 10 01 00')
     cases = ['f6 f9', '', '66 f7 f9', 'f7 f9', 'f6 f1', '66 f7 f1', 'f7 f1',
              'db e3 d9 e8 d9 ee 0f ae 00', '0f ae 08 dd 30', 'dd 20 d9 30',
-             '66 d9 20 66 dd 30', '0f 6e c1 0f ae 00 0f 77']
+             '66 d9 20 66 dd 30', '0f 6e c1 0f ae 00 0f 77',
+             'cd 2d cc b8 37 13 00 00']
     for i, code in enumerate(cases):
         if not code:
             continue

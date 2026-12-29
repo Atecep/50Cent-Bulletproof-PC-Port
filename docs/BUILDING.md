@@ -13,14 +13,16 @@ Configure with `BULLETPROOF_PORTABLE_ONLY`. The host uses the supported XBE SHA-
 ```sh
 cmake --preset linux-release -DBULLETPROOF_PORTABLE_ONLY=ON -DXBE_SHADER_BACKEND=glslang \
   -DBULLETPROOF_PORTABLE_CONFIG=/absolute/path/to/verified-title.toml
-cmake --build --preset linux-release --target Bulletproof_portable xbe_recomp
+cmake --build --preset linux-release --target Bulletproof_portable_compiler
 ```
 
 ```powershell
 cmake --preset release -DBULLETPROOF_PORTABLE_ONLY=ON -DXBE_SHADER_BACKEND=dxc `
   "-DXBE_DXC_ROOT=$dxcSdk" "-DBULLETPROOF_PORTABLE_CONFIG=$titleToml"
-cmake --build --preset release --target Bulletproof_portable xbe_recomp
+cmake --build --preset release --target Bulletproof_portable_compiler
 ```
+
+The `Bulletproof_portable_compiler` target builds the host and places its development toolchain under `compiler/` beside the executable. Keep the title TOML and any included TOMLs together in a dedicated config directory. Place the original ISO in `assets/` beside the portable executable. The first launch after the ABI 4 update regenerates the cached guest automatically.
 
 Use a separate binary directory with `-B` when keeping both build modes. The Windows command generates the PE bridge and the guest's narrow COFF import archives, and stages DXC app-locally. The development host and recompiler build still uses the normal Windows SDK and MSVC development environment.
 
@@ -76,4 +78,4 @@ The `debug` and `relwithdebinfo` presets are also available. `build.bat` is a co
 
 ## Regression tests
 
-The 15 Linux CTests are opt-in with `-DBUILD_TESTING=ON`. `vertex_program` and `dsound_voice` depend on locally generated headers and are omitted in portable-only mode. `video_frame_order` requires Python with NumPy. `linux_disc_smoke` constructs a synthetic disc and `savegame_portable` uses isolated test files.
+The Linux CTests are opt-in with `-DBUILD_TESTING=ON`. `vertex_program` and `dsound_voice` depend on locally generated headers and are omitted in portable-only mode. `video_frame_order` requires Python with NumPy. Use Python 3.11 or newer for the TOML-based tests. The portable tests exercise typed instruction hooks, ABI rejection and cache inputs. Vulkan tests require a compatible graphics device. `linux_disc_smoke` constructs a synthetic disc and `savegame_portable` uses isolated test files.

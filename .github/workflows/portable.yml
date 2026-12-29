@@ -11,7 +11,7 @@ on:
         default: build-only
         required: true
       version:
-        description: Required for a draft and must match the CMake version (for example v0.8.0)
+        description: Required for a draft and must match the CMake version (for example v1.0.0)
         type: string
         required: false
       windows_dxc:

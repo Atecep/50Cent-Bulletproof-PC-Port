@@ -1,7 +1,7 @@
 # 50 Cent: Bulletproof – PC Port
 
 cmake_minimum_required(VERSION 3.25)
-project(Bulletproof VERSION 0.8.5 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
+project(Bulletproof VERSION 1.0.0 DESCRIPTION "Native Vulkan PC Port for Windows and Linux" LANGUAGES C CXX)
 
 set(BULLETPROOF_PUBLIC_NAME "50 Cent: Bulletproof – PC Port")
 configure_file(src/common/bulletproof_metadata.h.in bulletproof_metadata.h @ONLY)
@@ -71,6 +71,8 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND XBE_LINUX_PORTABLE_EXPERIMENT) OR XBE
     endif()
     add_xbe_portable(Bulletproof_portable "${BULLETPROOF_PORTABLE_CONFIG}"
         "0abb01d5e8b323f13d26ac98b619e42220795093" game ${portable_exclude})
+    include("${SDK}/linux/cmake/StageCompiler.cmake")
+    xber_stage_compiler(Bulletproof_portable "${BULLETPROOF_PORTABLE_CONFIG}")
 endif()
 
 set(controller_overlays
@@ -106,6 +108,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(BUILD_TESTING)
         add_executable(native_menu_state_test tests/native_menu_state.cpp)
         target_include_directories(native_menu_state_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_link_libraries(native_menu_state_test PRIVATE tomlplusplus::tomlplusplus)
         add_test(NAME native_menu_state COMMAND native_menu_state_test)
 
         add_executable(crash_log_test tests/crash_log.cpp "${SDK}/linux/runtime/core/log.cpp")
@@ -150,11 +153,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "${SDK}/linux/runtime/kernel/disc.cpp")
         target_include_directories(linux_disc_smoke PRIVATE "${SDK}/linux/runtime")
         add_executable(apu_mmio_test tests/apu_mmio.cpp
-            "${SDK}/linux/runtime/audio/apu_clock.cpp")
+            "${SDK}/linux/runtime/audio/apu_clock.cpp"
+            "${SDK}/linux/runtime/audio/apu_window.cpp" "${SDK}/linux/runtime/kernel/memory.cpp"
+            "${SDK}/linux/runtime/core/log.cpp")
         target_include_directories(apu_mmio_test PRIVATE "${SDK}/linux/runtime")
         target_link_libraries(apu_mmio_test PRIVATE pthread)
         if(TARGET recompile_Bulletproof)
-            add_executable(dsound_voice_test tests/dsound_voice.cpp src/game/linux_dsound.cpp)
+            add_executable(dsound_voice_test tests/dsound_voice.cpp src/game/linux_dsound.cpp
+                "${SDK}/linux/runtime/xdk/dsp_image.cpp")
             add_dependencies(dsound_voice_test recompile_Bulletproof)
             target_include_directories(dsound_voice_test PRIVATE "${SDK}/linux/runtime"
                 "${CMAKE_CURRENT_BINARY_DIR}/generated/game")

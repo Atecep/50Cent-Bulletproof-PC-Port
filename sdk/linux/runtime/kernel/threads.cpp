@@ -73,6 +73,7 @@ void InitContext(Thread& t, X86Context& ctx) {
     ctx.fcw = 0x27F;  // x87 53 bit precision, exceptions masked
     ctx.mxcsr = 0x1F80;  // SSE exceptions masked, round to nearest
     ctx.thread_handle = 0;
+    std::lock_guard<std::mutex> lock(g_threads_lock);
     t.ctx = &ctx;
 }
 
@@ -83,6 +84,7 @@ void Register(const ThreadRef& t) {
 
 void Unregister(Thread* t) {
     std::lock_guard<std::mutex> lock(g_threads_lock);
+    t->ctx = nullptr;
     g_threads.erase(std::remove_if(g_threads.begin(), g_threads.end(), [t](const ThreadRef& r) { return r.get() == t; }),
                     g_threads.end());
 }
@@ -143,6 +145,12 @@ X86Context& CurrentContext() { return *t_current->ctx; }
 std::vector<ThreadRef> Threads() {
     std::lock_guard<std::mutex> lock(g_threads_lock);
     return g_threads;
+}
+
+void ForEachThread(const std::function<void(Thread&)>& fn) {
+    std::lock_guard<std::mutex> lock(g_threads_lock);
+    for (auto& t : g_threads)
+        if (t) fn(*t);
 }
 
 struct StartInfo {
@@ -222,6 +230,10 @@ void StartHostThread(const char* name, std::function<void(X86Context&)> fn) {
         X86Context ctx;
         InitContext(*t, ctx);
         fn(ctx);
+        {
+            std::lock_guard<std::mutex> lock(g_threads_lock);
+            t->ctx = nullptr;
+        }
         t_current.reset();
     });
 }

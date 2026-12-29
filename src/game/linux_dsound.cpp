@@ -13,7 +13,15 @@ X86_FUNC(sub_0026CF8D) {
 // stdcall(interface, DS3DVOICEDATA*), ret 8: 0026CF71 -> 0026C945 -> 0026BA2C.
 X86_FUNC(sub_0026CF71) {
     (void)base;
-    kernel::Return(ctx, dsound::Set3DVoiceData(kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 8)), 2);
+    const auto obj = kernel::R32(ctx.esp + 4);
+    const auto data = kernel::R32(ctx.esp + 8);
+    // 261FCF passes emitter+E8 after masking the computed fields. The
+    // source's mode (26C449) lives at emitter+44+40, outside that mask.
+    // A pooled UI source can still point at an earlier spatial mix-in.
+    const bool xact = kernel::R32(ctx.esp) == 0x2620A8 && data >= 0xE8 &&
+                      data == ctx.esi + 0xE8 && kernel::R32(ctx.esi + 0x1C) == obj;
+    const auto mode = xact ? kernel::R32(ctx.esi + 0x84) : UINT32_MAX;
+    kernel::Return(ctx, dsound::Set3DVoiceData(obj, data, mode), 2);
 }
 // stdcall(interface, DSVOICEPROPS*), ret 8: 0026CF55 -> 0026C8F7.
 X86_FUNC(sub_0026CF55) {
@@ -52,11 +60,11 @@ X86_FUNC(sub_0026E600) {
     kernel::Return(ctx, dsound::CreateStream(kernel::R32(ctx.esp + 8), kernel::R32(ctx.esp + 12)), 4);
 }
 
-// stdcall(CDirectSoundStream*, const FLOAT*, DWORD, BOOL), ret 16.
-// CDirectSoundStream::SetRolloffCurve (xtlid 0xB0080): avoids null deref at stream+0x24.
+// XDK 5849 trampoline to CDirectSoundStream::FlushEx at 0026C30E.
+// Forward the unchanged stack (stream, 64-bit time, flags), including flags 5 at 00261A23.
+X86_EXTERN_FUNC(sub_0026C30E);
 X86_FUNC(sub_0026CFD1) {
-    (void)base;
-    kernel::Return(ctx, dsound::SetRolloffCurve(kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 8), kernel::R32(ctx.esp + 12)), 4);
+    sub_0026C30E(ctx, base);
 }
 
 // stdcall(CDirectSoundStream*, DSVOICEPROPS*), ret 8.

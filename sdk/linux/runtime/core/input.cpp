@@ -91,6 +91,14 @@ void AdvanceFrame() {
     else if (movie::IsReplaying()) movie::AdvanceFrame(0);
 }
 
+bool AnyController() {
+    std::lock_guard lock(g_lock);
+    if (!g_sdl) return false;
+    for (SDL_Gamepad* pad : g_pads)
+        if (pad) return true;
+    return SDL_HasGamepad();
+}
+
 bool Connected(int port) {
     if (movie::IsReplaying()) return port >= 0 && port < 4 && movie::ReplayConnected(port);
     std::lock_guard lock(g_lock);

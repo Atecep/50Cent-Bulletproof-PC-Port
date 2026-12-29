@@ -1,6 +1,6 @@
 # Portable distribution
 
-**50 Cent: Bulletproof – PC Port** is a Native Vulkan PC Port for Windows and Linux. The planned initial release is `v0.8.0` under the future repository name `50Cent-Bulletproof-PC-Port`. The [MIT license](../LICENSE) covers the port's own contributions. Publication remains subject to the existing [licensing review](LICENSING.md).
+**50 Cent: Bulletproof – PC Port** is a Native Vulkan PC Port for Windows and Linux. The target release is `v1.0.0` for `50Cent-Bulletproof-PC-Port`. The [MIT license](../LICENSE) covers the port's own contributions. Publication remains subject to the existing [licensing review](LICENSING.md).
 
 Extract the platform package into a writable directory, put the original supported game ISO in `assets/`, and launch Bulletproof. The image filename can vary. The preparation window reports translation, compilation and link progress. Once a valid guest exists, later launches use the local cache. The runtime creates `userdata/` for settings, the emulated HDD, saves, logs and guest output. Keep it with the package when moving the game.
 
@@ -39,7 +39,7 @@ Phase 11D should cover a full graphical first launch on a clean Jammy desktop, a
 The [portable workflow](../.github/workflows/portable.yml) runs the 13 asset-free Linux CTests and the native Windows save test on pull requests. Both manual operations are available in public and private repositories. Start from **Actions → Portable builds and releases → Run workflow** and choose the ref that contains the commit to build.
 
 - **`build-only`** uploads the audited Linux and Windows archives, the corresponding GNU source archive and `SHA256SUMS.txt` as workflow artifacts. The version field can be left blank.
-- **`build-and-draft-release`** requires an explicit stable version starting at `v0.8.0`. Any version entered must match `project(Bulletproof VERSION ...)` in `CMakeLists.txt` on the selected commit. Use a version with no existing tag or release. The draft targets the exact selected SHA and contains two versioned portable packages, `Bulletproof-v0.8.0-linux-gnu-sources.tar` and `SHA256SUMS.txt` for all three archives. Open the draft in GitHub, add the changelog while retaining the source reference, and use **Publish release** after clearance.
+- **`build-and-draft-release`** requires an explicit stable version starting at `v0.8.0`. Any version entered must match `project(Bulletproof VERSION ...)` in `CMakeLists.txt` on the selected commit. Use a version with no existing tag or release. The draft targets the exact selected SHA and contains two versioned portable packages, `Bulletproof-v1.0.0-linux-gnu-sources.tar` and `SHA256SUMS.txt` for all three archives. Open the draft in GitHub, add the changelog while retaining the source reference, and use **Publish release** after clearance.
 - **`windows_dxc`** defaults to `source`. Source mode compiles the pinned DXC and Khronos revisions, runs the shader descriptor regression through the port's Windows DXC loader and audits the packaged `dxcompiler.dll` against the tested build output. The `release-zip` option verifies the upstream ZIP against its pinned SHA-256 and includes its license notices. Redistribution permission for those exact ZIP binaries remains unresolved. [DXC licensing](LICENSING.md#windows-dxc)
 
 For a configured repository:

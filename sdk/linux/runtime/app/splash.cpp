@@ -9,8 +9,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <wincodec.h>
-#include <wrl/client.h>
 #else
 #include <SDL3/SDL.h>
 #endif
@@ -27,14 +25,8 @@
 #include <vector>
 
 #include "app/app.h"
-#if !defined(_WIN32)
 #include "app/image_decode.h"
-#endif
 #include "core/log.h"
-
-#if defined(_WIN32)
-using Microsoft::WRL::ComPtr;
-#endif
 
 namespace app {
 
@@ -48,32 +40,6 @@ std::chrono::steady_clock::time_point g_until;
 #if defined(_WIN32)
 
 HWND g_splash = nullptr;
-
-// premultiplied BGRA, as UpdateLayeredWindow wants it; a picture without alpha comes out opaque
-bool Read(const std::filesystem::path& path, std::vector<uint32_t>& pixels, UINT& w, UINT& h) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    ComPtr<IWICImagingFactory> wic;
-    ComPtr<IWICBitmapDecoder> decoder;
-    ComPtr<IWICBitmapFrameDecode> frame;
-    ComPtr<IWICFormatConverter> converter;
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
-    if (SUCCEEDED(hr)) hr = wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder);
-    if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
-    if (SUCCEEDED(hr)) hr = wic->CreateFormatConverter(&converter);
-    if (SUCCEEDED(hr))
-        hr = converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
-                                   WICBitmapPaletteTypeCustom);
-    if (SUCCEEDED(hr)) hr = converter->GetSize(&w, &h);
-    if (SUCCEEDED(hr) && w && h) {
-        pixels.resize(size_t(w) * h);
-        hr = converter->CopyPixels(nullptr, w * 4, UINT(pixels.size() * 4), reinterpret_cast<BYTE*>(pixels.data()));
-    }
-    if (FAILED(hr) || !w || !h) {
-        LOGW("splash: %s could not be read (%08X)", path.string().c_str(), unsigned(hr));
-        return false;
-    }
-    return true;
-}
 
 #else  // !defined(_WIN32)
 
@@ -141,12 +107,12 @@ bool OpenSplash() {
 #if defined(_WIN32)
     if (std::wcsstr(GetCommandLineW(), L"--relaunched")) return false;
     std::vector<uint32_t> pixels;
-    UINT w = 0, h = 0;
+    uint32_t w = 0, h = 0;
     std::filesystem::path path;
     for (const wchar_t* ext : {L".bmp", L".png"}) {
         std::error_code ec;
         path = ExeDir() / (std::wstring(kGame.splash) + ext);
-        if (std::filesystem::exists(path, ec) && Read(path, pixels, w, h)) break;
+        if (std::filesystem::exists(path, ec) && DecodeWicPbgra(path, pixels, w, h)) break;
         pixels.clear();
     }
     if (pixels.empty()) return false;

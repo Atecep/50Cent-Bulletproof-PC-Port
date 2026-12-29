@@ -6,7 +6,12 @@
 
 #include "analysis.h"
 
+// after a call that saved the flags
+inline constexpr char kReloadFlags[] = "cf = ctx.cf; zf = ctx.zf; sf = ctx.sf; of = ctx.of; pf = ctx.pf;";
+
 std::vector<uint32_t> WriteImageSymbols(const Config& cfg, const std::filesystem::path& out);
+bool CollectInstructionHooks(const Config& cfg, std::map<std::string, bool>& out, bool log_errors);
+bool WriteInstructionHooks(const Config& cfg, const std::filesystem::path& out);
 
 class CodeGen {
 public:
@@ -23,6 +28,8 @@ private:
     bool CheckHooks(const std::map<uint32_t, std::vector<uint32_t>>& bodies) const;
     int RetBytes(const std::vector<uint32_t>& body) const;  // the one ret n of a body, or -1
     void EmitHooks(uint32_t va, bool after);
+    bool ReadsFlags(uint32_t va, bool ret_reads) const;  // code from va on, before it sets them itself
+    void FindFlagResults(const std::vector<uint32_t>& funcs, const std::map<uint32_t, std::vector<uint32_t>>& bodies);
     void EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const ZydisDecodedOperand* ops, uint32_t next_body);
 
     // operand helpers
@@ -64,4 +71,5 @@ private:
     std::map<std::string, size_t> unimpl_;
     size_t insn_count_ = 0;
     int ret_bytes_ = -1;
+    std::set<uint32_t> flag_results_;  // functions whose caller reads the flags they return with
 };

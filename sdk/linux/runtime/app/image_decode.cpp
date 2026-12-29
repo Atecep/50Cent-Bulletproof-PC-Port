@@ -1,20 +1,33 @@
-// A real PNG decoder for the Linux boot splash, on top of zlib's inflate.
-// SDL3 alone loads BMP but not PNG and SDL3_image is not available, so the
-// PNG beside the exe is decoded here. Windows uses WIC (app/splash.cpp) and
-// this translation unit is empty there.
+// Cross-platform PNG decoder.
+// Linux uses zlib's inflate (SDL3 alone loads BMP but not PNG and SDL3_image
+// is not available). Windows uses WIC via COM, restricted to PNG for DecodePng
+// and also backing the boot splash (.bmp/.png) PBGRA path in app/splash.cpp.
 //
-// Supported: bit depth 8; colour types 0 (greyscale), 2 (RGB), 3 (palette,
-// with tRNS), 4 (greyscale + alpha) and 6 (RGBA); all five scanline filters
-// (None, Sub, Up, Average, Paeth). Interlaced (Adam7) files and any other
-// bit depth are rejected explicitly, logged, and the caller runs with no
-// splash rather than a mis-decoded picture.
-#if !defined(_WIN32)
+// Linux supported subset: bit depth 8; colour types 0 (greyscale), 2 (RGB),
+// 3 (palette, with tRNS), 4 (greyscale + alpha) and 6 (RGBA); all five scanline
+// filters (None, Sub, Up, Average, Paeth). Interlaced (Adam7) files and any
+// other bit depth are rejected explicitly and logged.
 
 #include "app/image_decode.h"
 
+#if !defined(_WIN32)
 #include <zlib.h>
-
 #include <cstdlib>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <limits>
+#include <utility>
+#endif
+
 #include <cstring>
 #include <fstream>
 
@@ -24,15 +37,18 @@ namespace app {
 
 namespace {
 
-// Splash pictures are a few hundred pixels across; these caps only exist so
+// Splash/UI pictures are a few hundred pixels across; these caps only exist so
 // a corrupt or hostile file is rejected before anything big is allocated.
 constexpr uint32_t kMaxSide = 16384;
 constexpr uint64_t kMaxPixels = uint64_t{1} << 25;  // 33.5M pixels, 128 MiB as RGBA
 constexpr uint64_t kMaxFileBytes = uint64_t{64} << 20;
+constexpr uint8_t kPngSignature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 
 uint32_t Be32(const uint8_t* p) {
     return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
+
+#if !defined(_WIN32)
 uint16_t Be16(const uint8_t* p) { return uint16_t((uint32_t(p[0]) << 8) | uint32_t(p[1])); }
 
 uint8_t Paeth(uint8_t a, uint8_t b, uint8_t c) {
@@ -68,8 +84,7 @@ bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, ui
         return false;
     }
 
-    static constexpr uint8_t kSignature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-    if (std::memcmp(file.data(), kSignature, 8) != 0) {
+    if (std::memcmp(file.data(), kPngSignature, sizeof(kPngSignature)) != 0) {
         LOGW("splash: %s is not a PNG (bad signature)", where.c_str());
         return false;
     }
@@ -299,6 +314,189 @@ bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, ui
     return true;
 }
 
-}  // namespace app
+#else  // defined(_WIN32)
+
+using Microsoft::WRL::ComPtr;
+
+class ComScope {
+public:
+    ComScope() {
+        hr_ = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        should_uninit_ = (hr_ == S_OK || hr_ == S_FALSE);
+    }
+    ~ComScope() {
+        if (should_uninit_) CoUninitialize();
+    }
+    ComScope(const ComScope&) = delete;
+    ComScope& operator=(const ComScope&) = delete;
+    bool Ok() const { return SUCCEEDED(hr_) || hr_ == RPC_E_CHANGED_MODE; }
+    HRESULT Result() const { return hr_; }
+
+private:
+    HRESULT hr_ = E_FAIL;
+    bool should_uninit_ = false;
+};
+
+bool ValidDimensions(uint32_t w, uint32_t h) {
+    return w && h && w <= kMaxSide && h <= kMaxSide && uint64_t(w) * uint64_t(h) <= kMaxPixels;
+}
+
+bool ValidPngHeader(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    uint8_t header[33];  // Signature, length, IHDR, 13 bytes of data and CRC.
+    if (!in.read(reinterpret_cast<char*>(header), sizeof(header)) ||
+        std::memcmp(header, kPngSignature, sizeof(kPngSignature)) != 0 ||
+        Be32(header + 8) != 13 || std::memcmp(header + 12, "IHDR", 4) != 0)
+        return false;
+
+    // WIC can accept an invalid IHDR CRC. Check the chunk type and data here.
+    uint32_t crc = 0xffffffffu;
+    for (unsigned i = 12; i < 29; ++i) {
+        crc ^= header[i];
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0u);
+    }
+    if (~crc != Be32(header + 29)) return false;
+
+    // WIC may also return pixels for an invalid compressed stream. Check the
+    // RFC 1950 header, which may span multiple (even empty) IDAT chunks.
+    uint8_t chunk[8], z[2];
+    unsigned used = 0;
+    while (in.read(reinterpret_cast<char*>(chunk), sizeof(chunk))) {
+        uint32_t size = Be32(chunk);
+        if (size > kMaxFileBytes || std::memcmp(chunk + 4, "IEND", 4) == 0) return false;
+        if (std::memcmp(chunk + 4, "IDAT", 4) == 0) {
+            while (size && used < 2) {
+                if (!in.read(reinterpret_cast<char*>(&z[used]), 1)) return false;
+                ++used;
+                --size;
+            }
+            if (used == 2)
+                return (z[0] & 15) == 8 && (z[0] >> 4) <= 7 && !(z[1] & 32) &&
+                       (256 * z[0] + z[1]) % 31 == 0;
+        }
+        in.seekg(size + 4, std::ios::cur);  // Remaining data and CRC.
+    }
+    return false;
+}
+
+bool DecodeWic(const std::filesystem::path& path, bool png_only, bool pbgra,
+               std::vector<uint8_t>& out, uint32_t& width, uint32_t& height) {
+    out.clear();
+    width = height = 0;
+    const std::string where = path.string();
+
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        LOGW("splash: %s could not be opened", where.c_str());
+        return false;
+    }
+    const uintmax_t file_size = std::filesystem::file_size(path, ec);
+    if (ec || file_size < 8 || file_size > kMaxFileBytes) {
+        LOGW("splash: %s: implausible file size %llu", where.c_str(), (unsigned long long)file_size);
+        return false;
+    }
+    if (png_only && !ValidPngHeader(path)) {
+        LOGW("splash: %s: invalid PNG header", where.c_str());
+        return false;
+    }
+
+    // Declare COM scope before ComPtr locals so every interface is released
+    // before CoUninitialize() runs.
+    ComScope com;
+    if (!com.Ok()) {
+        LOGW("splash: %s: CoInitializeEx failed (%08X)", where.c_str(), unsigned(com.Result()));
+        return false;
+    }
+
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    if (SUCCEEDED(hr))
+        hr = wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (SUCCEEDED(hr) && png_only) {
+        GUID container{};
+        hr = decoder->GetContainerFormat(&container);
+        if (SUCCEEDED(hr) && container != GUID_ContainerFormatPng) {
+            LOGW("splash: %s is not a PNG container", where.c_str());
+            return false;
+        }
+    }
+    if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+
+    UINT fw = 0, fh = 0;
+    if (SUCCEEDED(hr)) hr = frame->GetSize(&fw, &fh);
+    if (SUCCEEDED(hr) && !ValidDimensions(fw, fh)) {
+        LOGW("splash: %s: implausible dimensions %ux%u", where.c_str(), unsigned(fw), unsigned(fh));
+        return false;
+    }
+
+    if (SUCCEEDED(hr)) hr = wic->CreateFormatConverter(&converter);
+    // Use 32bppBGRA for straight RGBA8 (swapping R/B below) so this works on all
+    // Windows SDK/runtime versions without depending on GUID_WICPixelFormat32bppRGBA.
+    const WICPixelFormatGUID target_format = pbgra ? GUID_WICPixelFormat32bppPBGRA : GUID_WICPixelFormat32bppBGRA;
+    if (SUCCEEDED(hr))
+        hr = converter->Initialize(frame.Get(), target_format, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                   WICBitmapPaletteTypeCustom);
+
+    UINT w = 0, h = 0;
+    if (SUCCEEDED(hr)) hr = converter->GetSize(&w, &h);
+    if (SUCCEEDED(hr) && !ValidDimensions(w, h)) {
+        LOGW("splash: %s: implausible dimensions %ux%u", where.c_str(), unsigned(w), unsigned(h));
+        return false;
+    }
+
+    std::vector<uint8_t> buffer;
+    if (SUCCEEDED(hr)) {
+        const uint64_t stride64 = uint64_t(w) * 4u;
+        const uint64_t bytes64 = stride64 * uint64_t(h);
+        if (stride64 > std::numeric_limits<UINT>::max() || bytes64 > std::numeric_limits<UINT>::max() ||
+            bytes64 > std::numeric_limits<size_t>::max()) {
+            LOGW("splash: %s: image buffer overflows size limits (%ux%u)", where.c_str(), unsigned(w), unsigned(h));
+            return false;
+        }
+        buffer.resize(size_t(bytes64));
+        hr = converter->CopyPixels(nullptr, UINT(stride64), UINT(bytes64), buffer.data());
+    }
+
+    if (FAILED(hr)) {
+        LOGW("splash: %s could not be read (%08X)", where.c_str(), unsigned(hr));
+        return false;
+    }
+
+    if (!pbgra) {
+        for (size_t i = 0; i < buffer.size(); i += 4) std::swap(buffer[i], buffer[i + 2]);
+    }
+
+    out = std::move(buffer);
+    width = uint32_t(w);
+    height = uint32_t(h);
+    return true;
+}
+
+}  // namespace
+
+bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+    return DecodeWic(path, true, false, rgba, width, height);
+}
+
+bool DecodeWicPbgra(const std::filesystem::path& path, std::vector<uint32_t>& pbgra, uint32_t& width, uint32_t& height) {
+    pbgra.clear();
+    width = height = 0;
+    std::vector<uint8_t> bytes;
+    uint32_t w = 0, h = 0;
+    if (!DecodeWic(path, false, true, bytes, w, h)) return false;
+    if (bytes.size() != size_t(w) * size_t(h) * 4u) return false;
+    pbgra.resize(size_t(w) * size_t(h));
+    std::memcpy(pbgra.data(), bytes.data(), bytes.size());
+    width = w;
+    height = h;
+    return true;
+}
 
 #endif  // !defined(_WIN32)
+
+}  // namespace app

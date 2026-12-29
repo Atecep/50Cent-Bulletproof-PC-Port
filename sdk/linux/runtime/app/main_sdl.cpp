@@ -131,11 +131,12 @@ void CacheClientSize() {
 // F3, as on Windows: dump every guest thread's stack and capture the frame.
 void DumpThreads() {
     gpu::g_capture = true;
-    for (auto& t : kernel::Threads())
-        if (t->ctx) {
-            LOGI("thread %X", t->id);
-            kernel::LogGuestStack(*t->ctx, 32);
+    kernel::ForEachThread([](kernel::Thread& t) {
+        if (t.ctx) {
+            LOGR("thread %X", t.id);
+            kernel::LogGuestStack(*t.ctx, 32);
         }
+    });
 }
 
 #if defined(_WIN32)
@@ -518,7 +519,7 @@ bool CursorVisible() { return SDL_CursorVisible(); }
 
 HdrInfo QueryHdr() {
     // No HDR swap chain exists in the Vulkan build; say so, never pretend.
-    return {false, false, 0, "HDR is not available on Linux"};
+    return {false, false, 0, "HDR is not available on the Vulkan backend"};
 }
 
 }  // namespace platform
@@ -596,8 +597,8 @@ int main(int argc, char** argv) {
     SDL_SetWindowPosition(app::g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     app::CacheClientSize();
     app::g_focus = SDL_GetKeyboardFocus() == app::g_window;
-    // HDR is honestly off on this platform, from the start.
-    app::SetHdr({false, false, 0, "HDR is not available on Linux"});
+    // HDR is honestly off on the Vulkan backend, from the start.
+    app::SetHdr({false, false, 0, "HDR is not available on the Vulkan backend"});
 
     // Vulkan handshake: the backend owns the instance; SDL names the
     // extensions it needs, the backend creates it, SDL makes the surface.
@@ -655,21 +656,21 @@ int main(int argc, char** argv) {
         input::DesktopTick(app::g_window);
         app::TryInitImGuiVulkan();
     }
-    // Vulkan teardown handshake (the one main_sdl change in the present fix): the
-    // render thread records ImGui draw data into the backend's command buffers, so
-    // ImGui's pipeline can still be in flight here. Wait for the device to go idle
-    // before ImGui destroys it - validation otherwise reports vkDestroyPipeline
-    // on a pipeline still in use by a command buffer at shutdown.
-    if (app::g_imgui_vulkan.load(std::memory_order_relaxed)) {
-        const auto vh = gpu::GetVulkanHandles();
-        const VkResult idle = vh.device != VK_NULL_HANDLE ? vkDeviceWaitIdle(vh.device) : VK_SUCCESS;
-        if (idle == VK_SUCCESS || idle == VK_ERROR_DEVICE_LOST)
-            ImGui_ImplVulkan_Shutdown();
-        else
-            LOGE("vulkan: vkDeviceWaitIdle failed during UI teardown (%d); retaining submitted resources until process exit", int(idle));
+    // Exclude the renderer through its last UI submission and context destruction.
+    // Later frames check for a live context under this same lock.
+    {
+        std::lock_guard lock(app::UiLock());
+        if (app::g_imgui_vulkan.load(std::memory_order_relaxed)) {
+            const auto vh = gpu::GetVulkanHandles();
+            const VkResult idle = vh.device != VK_NULL_HANDLE ? gpu::WaitForVulkanIdle(vh.device) : VK_SUCCESS;
+            if (idle == VK_SUCCESS || idle == VK_ERROR_DEVICE_LOST)
+                ImGui_ImplVulkan_Shutdown();
+            else
+                LOGE("vulkan: vkDeviceWaitIdle failed during UI teardown (%d); retaining submitted resources until process exit", int(idle));
+        }
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
     }
-    ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext();
     // The instance and surface belong to the Vulkan backend and die with it
     // in kernel::Shutdown; the window is the process's, exiting with it.
     logx::Flush();

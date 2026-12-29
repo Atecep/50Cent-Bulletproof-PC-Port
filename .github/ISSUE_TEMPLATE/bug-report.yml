@@ -9,7 +9,7 @@ body:
     id: version
     attributes:
       label: Port version or commit
-      placeholder: v0.8.0
+      placeholder: v1.0.0
     validations:
       required: true
   - type: textarea

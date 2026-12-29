@@ -143,4 +143,4 @@ Move-Item "$Work/dist/Bulletproof-windows-x86_64-internal.zip" "$Work/dist/Bulle
 $dxcAudit = @()
 if ($DxcMode -eq 'source') { $dxcAudit = @('--source-dxc', "$Work/dxc/bin/dxcompiler.dll") }
 python "$PSScriptRoot/audit_package.py" "$Work/dist/Bulletproof-windows-x86_64.zip" `
-    --title $Title --llvm-readobj "$llvm/llvm-readobj.exe" --coff-dir "$build/Bulletproof_portable_support/lib" @dxcAudit
+    --title $Title --llvm-readobj "$llvm/llvm-readobj.exe" --coff-dir "$build/Release/Bulletproof_portable_support/lib" @dxcAudit

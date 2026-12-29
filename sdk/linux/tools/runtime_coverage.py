@@ -129,23 +129,53 @@ def inventory(sdk=SDK):
                 kernel[ordinal] = dict(entry('kernel', match[2], (path, content), match), ordinal=ordinal)
 
     builds = {}
-    for path in sorted((sdk.parent / 'xdk').glob('*/signatures.toml')):
+    ltcg_builds = {}
+    sig_files = sorted(
+        [*((sdk.parent / 'xdk').glob('*/signatures.toml')), *((sdk.parent / 'xdk').glob('*/ltcg_*.toml'))]
+    )
+    for path in sig_files:
+        is_ltcg = path.name.startswith('ltcg_')
         for name, sig in tomllib.loads(path.read_text(encoding='utf-8')).get('symbols', {}).items():
             if isinstance(sig, dict) and sig.get('len') and sig.get('hash'):
-                builds.setdefault(name, []).append(path.parent.name)
-            hle[name] = entry('hle', name)
+                builds.setdefault(name, set()).add(path.parent.name)
+                if is_ltcg:
+                    ltcg_builds.setdefault(name, set()).add(path.parent.name)
+            hle.setdefault(name, entry('hle', name))
     for path in sorted((runtime / 'xdk').glob('*.cpp')):
         content = path.read_text(encoding='utf-8')
-        for match in re.finditer(r'^HLE_(?:STDCALL|FASTCALL|CDECL|WRAP)\((\w+)[^\n{]*\)|'
-                                 r'^X86_FUNC\(GUEST\((\w+)\)\)|^(BUFFER|STREAM)\((\w+),[^\n{]*\)',
-                                 content, re.MULTILINE):
-            name = match[1] or match[2]
+        for match in re.finditer(
+            r'^HLE_(?:STDCALL|FASTCALL|CDECL|WRAP)\((\w+)[^\n{]*\)|'
+            r'^X86_FUNC\(GUEST\((\w+)\)\)|'
+            r'^(BUFFER|INIT_BUFFER|STREAM|DEVICE)\((\w+),[^\n{]*\)|'
+            r'^COMPLEX_STATE\((\w+),[^\n]*\)|'
+            r'^HLE_ABI_\([^,]+,\s*[^,]+,\s*"(\w+)"',
+            content, re.MULTILINE,
+        ):
+            name = match[1] or match[2] or match[6]
+            if not name and match[5]:
+                name = f'D3DDevice_SetRenderState_{match[5]}'
             if not name:
-                prefix = 'IDirectSoundBuffer' if match[3] == 'BUFFER' else 'CDirectSoundStream'
+                prefix = {
+                    'BUFFER': 'IDirectSoundBuffer',
+                    'INIT_BUFFER': 'IDirectSoundBuffer',
+                    'STREAM': 'CDirectSoundStream',
+                    'DEVICE': 'IDirectSound',
+                }[match[3]]
                 name = f'{prefix}_{match[4]}'
             hle[name] = entry('hle', name, (path, content), match)
+    # Mark symbols wired through runtime_bindings.inc without a direct host body (guest-executed).
+    bindings_file = sdk / 'tools/recomp/runtime_bindings.inc'
+    bound_names = set()
+    if bindings_file.exists():
+        bound_names = set(re.findall(r'^HLE_SYMBOL\((\w+)\)', bindings_file.read_text(encoding='utf-8'), re.MULTILINE))
     for name, row in hle.items():
-        row['signature_builds'] = builds.get(name, [])
+        row['signature_builds'] = sorted(builds.get(name, ()))
+        if name in ltcg_builds:
+            row['ltcg_builds'] = sorted(ltcg_builds[name])
+        if name in bound_names:
+            row['bound'] = True
+            if row['status'] == MISSING:
+                row['status'] = 'guest_or_indirect'
     return kernel, hle
 
 

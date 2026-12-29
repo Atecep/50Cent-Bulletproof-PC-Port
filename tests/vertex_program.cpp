@@ -77,9 +77,49 @@ static void CheckCamera(uint8_t* base) {
     app::Get().fov_percent = 100;
 }
 
+X86_EXTERN_FUNC(sub_00068AD0);
+static constexpr uint32_t corpseTimer = 0x3000 + 0x960;
+static uint32_t observedTimer;
+X86_FUNC(__imp__sub_00068AD0) {
+    observedTimer = kernel::R32(corpseTimer);
+}
+static void CheckCorpseTimer(uint8_t* base) {
+    X86Context ctx{};
+    ctx.ecx = 0x1000;
+    kernel::W32(ctx.ecx + 0x28, 0x2000);
+    kernel::W32(0x2000, 0x3000);
+    auto check = [&](float native, float expected) {
+        const auto bits = std::bit_cast<uint32_t>(native);
+        kernel::W32(corpseTimer, bits);
+        observedTimer = ~std::bit_cast<uint32_t>(expected);
+        sub_00068AD0(ctx, base);
+        Check(observedTimer == std::bit_cast<uint32_t>(expected), "guest corpse timer threshold");
+        Check(kernel::R32(corpseTimer) == bits, "restore native RespawnTime");
+    };
+    app::Get().extended_corpse_duration = true;
+    check(5, 15);
+    check(10, 30);
+    check(15, 30);
+    check(30, 30);
+    check(45, 45);
+    check(0, 0);
+    check(-1, -1);
+    check(0.25f, 0.75f);
+    for (uint32_t bits : {0x80000000u, 0x7F800000u, 0xFF800000u, 0x7FC01234u}) {
+        const float special = std::bit_cast<float>(bits);
+        check(special, special);
+    }
+    base[0x323069] = 1;
+    check(5, 5);
+    base[0x323069] = 0;
+    app::Get().extended_corpse_duration = false;
+    check(5, 5);
+}
+
 int main() {
     std::vector<uint8_t> ram(std::max<size_t>(camera + 0x300, d3d::kDevice + XDK_CDevice_Size));
     kernel::g_base = ram.data();
+    CheckCorpseTimer(ram.data());
     CheckCamera(ram.data());
     using namespace d3d;
     auto shader = std::make_shared<gpu::VertexShader>();

@@ -88,6 +88,30 @@ HLE_STDCALL(XInputClose, 1) {
     return 0;
 }
 
+HLE_STDCALL(XInputGetCapabilities, 2) {
+    uint32_t port;
+    uint64_t generation;
+    {
+        std::lock_guard<std::mutex> lock(g_ports_lock);
+        auto it = g_handles.find(a[0]);
+        if (it == g_handles.end()) return 6;
+        port = it->second.port;
+        generation = it->second.generation;
+    }
+    const bool connected = input::Connected(int(port));
+    std::lock_guard<std::mutex> lock(g_ports_lock);
+    auto it = g_handles.find(a[0]);
+    if (it == g_handles.end() || it->second.generation != generation) return 6;
+    if (!connected) return 1167;
+    // Packed XINPUT_CAPABILITIES for the virtual standard Xbox gamepad.
+    const uint32_t out = a[1];
+    g_base[out] = 1;     // subtype
+    W16(out + 1, 0);     // reserved
+    W16(out + 3, 0xff);  // D-pad, Start, Back and thumb clicks
+    std::memset(HostPtr(out + 5), 0xff, 20);  // eight analog buttons, four axes and two motors
+    return 0;
+}
+
 HLE_STDCALL(XInputGetState, 2) {
     uint32_t port;
     uint64_t generation;

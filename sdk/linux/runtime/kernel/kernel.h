@@ -94,6 +94,11 @@ inline void Return(X86Context& ctx, uint32_t value, int stack_args) {
     ctx.esp += 4 + 4 * uint32_t(stack_args);
 }
 
+// Monotonic guest clock with pause hold support (guest_time.cpp).
+void HoldTime(bool hold);
+bool TimeHeld();
+uint64_t GuestNs();
+
 // runs guest code from the host on the current guest thread
 uint32_t CallGuest(X86Context& ctx, uint32_t fn, const uint32_t* args, size_t count);
 inline uint32_t CallGuest(X86Context& ctx, uint32_t fn, std::initializer_list<uint32_t> args) {
@@ -102,6 +107,7 @@ inline uint32_t CallGuest(X86Context& ctx, uint32_t fn, std::initializer_list<ui
 
 // objects
 enum class ObjType : uint8_t { Event, Semaphore, Mutant, Timer, Thread, File, SymLink, Device, Queue, Other };
+struct Waiter;
 
 struct Object {
     ObjType type;
@@ -112,6 +118,7 @@ struct Object {
     bool notification = false;  // manual reset event or notification timer
     uint32_t owner = 0;         // mutant owner thread
     uint32_t recursion = 0;
+    std::vector<Waiter*> waiters;  // threads blocked on this object, longest waiting first
     std::string name;
     explicit Object(ObjType t) : type(t) {}
     virtual ~Object() = default;
@@ -180,6 +187,7 @@ void SuspendPoint();           // blocks the current thread while it is suspende
 bool RunApcs(Thread& t);
 void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3);
 std::vector<ThreadRef> Threads();
+void ForEachThread(const std::function<void(Thread&)>& fn);
 
 // files
 void MountDefaults(const std::string& game_dir, const std::string& data_dir, uint32_t title_id = 0);

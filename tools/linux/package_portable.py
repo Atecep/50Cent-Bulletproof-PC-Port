@@ -177,7 +177,7 @@ def main():
         compiler = stage / "compiler"
         notices = stage / "LICENSES"
         for rel in ("assets", "lib", "compiler/lib", "compiler/config", "compiler/xdk/5849",
-                    "compiler/include/cpu", "compiler/include/audio", "compiler/freestanding", "LICENSES"):
+                    "compiler/include/cpu", "compiler/include/audio", "compiler/include/app", "compiler/freestanding", "LICENSES"):
             (stage / rel).mkdir(parents=True)
         provenance = {}
 
@@ -226,6 +226,10 @@ def main():
         for source, dest in {
             title: compiler / "config/game.toml",
             sdk / "xdk/5849/layout.toml": compiler / "xdk/5849/layout.toml",
+            build / "Bulletproof_portable_metadata/insn_hooks.inc": compiler / "insn_hooks.inc",
+            linux / "app/portable_guest_module.cc": compiler / "portable_guest_module.cc",
+            linux / "app/portable_guest_abi.h": compiler / "include/app/portable_guest_abi.h",
+            linux / "audio/apu_window.h": compiler / "include/audio/apu_window.h",
             linux / "audio/apu_clock.h": compiler / "include/audio/apu_clock.h",
             linux / "cpu/x86_context.h": compiler / "include/cpu/x86_context.h",
             linux / "cpu/x86_ops.h": compiler / "include/cpu/x86_ops.h",

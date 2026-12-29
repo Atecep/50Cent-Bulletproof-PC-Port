@@ -210,6 +210,22 @@ void x86_priv(X86Context& ctx, uint32_t va, const char* what) {
     (void)ctx;
 }
 
+// Debug titles print through OutputDebugString; other services (prompt, symbol loads) have no debugger to answer.
+void x86_debug_service(X86Context& ctx) {
+    constexpr uint32_t kPrint = 1;
+    if (ctx.eax == kPrint && ctx.ecx && mem::IsCommitted(ctx.ecx) && mem::IsCommitted(ctx.ecx + 7)) {
+        const uint16_t len = kernel::R16(ctx.ecx);
+        const uint32_t buf = kernel::R32(ctx.ecx + 4);
+        if (buf && len && buf <= UINT32_MAX - (len - 1) &&
+            mem::IsCommitted(buf) && mem::IsCommitted(buf + len - 1)) {
+            std::string text = kernel::ReadAnsiString(ctx.ecx);
+            while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+            LOGR("debug print: %s", text.c_str());
+        }
+    }
+    ctx.eax = 0;
+}
+
 // the guest measured time against a 733.33 MHz time stamp counter
 uint64_t x86_rdtsc() {
     using namespace std::chrono;

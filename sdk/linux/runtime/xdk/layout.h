@@ -96,6 +96,9 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_CDevice_PixelShader
 #define XDK_CDevice_PixelShader 0xFFFFFFFFu
 #endif
+#ifndef XDK_CDevice_VertexShaderHandle
+#define XDK_CDevice_VertexShaderHandle 0xFFFFFFFFu
+#endif
 #ifndef XDK_CDevice_VertexShader
 #define XDK_CDevice_VertexShader 0xFFFFFFFFu
 #endif
@@ -173,4 +176,43 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #endif
 #ifndef XDK_XPP_Previous
 #define XDK_XPP_Previous 0xFFFFFFFFu
+#endif
+#ifndef XDK_CDevice_ReportPages
+#define XDK_CDevice_ReportPages 0xFFFFFFFFu
+#endif
+#ifndef XDK_CDevice_OverlaySurface
+#define XDK_CDevice_OverlaySurface 0xFFFFFFFFu
+#endif
+#ifndef XDK_CDevice_OverlayFlip
+#define XDK_CDevice_OverlayFlip 0xFFFFFFFFu
+#endif
+#ifndef XDK_RenderState_Deferred
+#define XDK_RenderState_Deferred 0xFFFFFFFFu
+#endif
+#ifndef XDK_RenderState_DeferredCount
+#define XDK_RenderState_DeferredCount 0xFFFFFFFFu
+#endif
+#ifndef XDK_RenderState_Complex
+#define XDK_RenderState_Complex 0xFFFFFFFFu
+#endif
+#ifndef XDK_RenderState_ComplexAbsent
+#define XDK_RenderState_ComplexAbsent 0u
+#endif
+#ifndef XDK_TextureState_Sampler
+#define XDK_TextureState_Sampler 0u
+#endif
+#ifndef XDK_MixBins_Mask
+#define XDK_MixBins_Mask 0u
+#endif
+#ifndef XDK_Voices_Shared
+#define XDK_Voices_Shared 0u
+#endif
+#ifndef XDK_Listener_SideLate
+#define XDK_Listener_SideLate 0u
+#endif
+#ifndef XDK_Centre_Share
+#define XDK_Centre_Share 3u
+#endif
+#ifndef XDK_Listener_Unsent
+#define XDK_Listener_Unsent 0u
 #endif

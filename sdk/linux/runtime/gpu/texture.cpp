@@ -1,6 +1,7 @@
 #include "gpu/texture.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstring>
@@ -22,7 +23,7 @@ struct Entry {
 };
 
 // console texture formats (XDK D3DFORMAT values) and how they reach the host
-const Entry kFormats[] = {
+constexpr Entry kFormats[] = {
     {0x00, {"L8", 8, true, false, false, Host::BGRA8}},
     {0x01, {"AL8", 8, true, false, false, Host::BGRA8}},
     {0x02, {"A1R5G5B5", 16, true, false, false, Host::BGRA8}},
@@ -254,9 +255,14 @@ std::atomic<uint64_t> g_epoch{0};
 }  // namespace
 
 const FormatInfo& Format(uint32_t f) {
-    for (auto& e : kFormats)
-        if (e.id == f) return e.info;
-    return kUnknown;
+    // D3DPixelContainer has an eight-bit format field. Keep the sparse
+    // declaration above as the only source of format metadata.
+    static constexpr auto table = [] {
+        std::array<const FormatInfo*, 256> entries{};
+        for (const auto& entry : kFormats) entries[entry.id] = &entry.info;
+        return entries;
+    }();
+    return f < table.size() && table[f] ? *table[f] : kUnknown;
 }
 
 bool Describe(uint32_t header, TextureDesc& d) {
@@ -290,6 +296,20 @@ bool Describe(uint32_t header, TextureDesc& d) {
     return true;
 }
 
+void FlipSigns(uint32_t sign, std::vector<uint8_t>& bgra) {
+    if (!sign) return;
+    const uint8_t flip[4] = {uint8_t(sign & 8 ? 0x80 : 0), uint8_t(sign & 4 ? 0x80 : 0), uint8_t(sign & 2 ? 0x80 : 0),
+                             uint8_t(sign & 1 ? 0x80 : 0)};
+    for (size_t i = 0; i < bgra.size(); i++) bgra[i] ^= flip[i & 3];
+}
+
+bool DescribeStage(const State& s, int stage, TextureDesc& d) {
+    uint32_t header = s.textures[size_t(stage)];
+    if (!header || !Describe(header, d)) return false;
+    if (Format(d.format).host == Host::BGRA8) d.sign = s.tss[size_t(stage)][kTssColorSign] >> 28;
+    return true;
+}
+
 bool DescribeSurface(const Surface& s, TextureDesc& d) {
     if (!s.header) return false;
     return Describe(s.header, d);
@@ -312,6 +332,31 @@ uint32_t LevelOffset(const TextureDesc& d, uint32_t level) {
 uint32_t FaceSize(const TextureDesc& d) { return (LevelOffset(d, d.levels) + 127) & ~127u; }
 
 uint32_t TotalSize(const TextureDesc& d) { return d.cube ? FaceSize(d) * 6 : LevelOffset(d, d.levels); }
+
+void ExpandP8(const uint8_t* src, uint32_t w, uint32_t h, const uint32_t* palette, uint8_t* dst) {
+    // In a rectangular Morton layout each axis advances by subtracting
+    // its mask. Four adjacent pixels occupy offsets 0,1,4,5 when h >= 2.
+    uint32_t mx, my, mz;
+    SwizzleMasks(w, h, 1, mx, my, mz);
+    uint32_t row = 0;
+    for (uint32_t y = 0; y < h; ++y, row = (row - my) & my) {
+        uint32_t col = 0;
+        if (w >= 4 && h >= 2) {
+            const uint32_t groups = mx & ~5u;
+            for (uint32_t x = 0; x < w; x += 4, col = (col - groups) & groups) {
+                const auto* i = src + (row | col);
+                const uint32_t pixels[] = {palette[i[0]], palette[i[1]], palette[i[4]], palette[i[5]]};
+                std::memcpy(dst, pixels, 16);
+                dst += 16;
+            }
+        } else {
+            for (uint32_t x = 0; x < w; ++x, col = (col - mx) & mx) {
+                std::memcpy(dst, &palette[src[row | col]], 4);
+                dst += 4;
+            }
+        }
+    }
+}
 
 void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint8_t* guest, const uint32_t* palette,
                  std::vector<uint8_t>& out, uint32_t& row_pitch) {
@@ -347,7 +392,12 @@ void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint
     row_pitch = w * decoded_bpp;
     out.resize(size_t(row_pitch) * h * z);
     uint32_t bpp = f.bits / 8;
-    if (y16 && d.linear) {
+    if (d.format == 0x0B && palette && !d.linear && z == 1 && std::has_single_bit(w) && std::has_single_bit(h)) {
+        ExpandP8(src, w, h, palette, out.data());
+        FlipSigns(d.sign, out);
+        return;
+    }
+    if (d.linear && (y16 || (d.format == 0x12 && !d.sign))) {
         for (uint32_t y = 0; y < h; ++y)
             std::memcpy(out.data() + size_t(y) * row_pitch, src + size_t(y) * d.pitch, row_pitch);
         return;
@@ -382,6 +432,7 @@ void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint
                     Texel(d.format, p, o);
                 }
             }
+        FlipSigns(d.sign, out);
         return;
     }
     uint32_t mx, my, mz;
@@ -404,6 +455,7 @@ void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint
                     Texel(d.format, p, o);
                 }
             }
+    FlipSigns(d.sign, out);
 }
 
 uint32_t LinearColorFormat(uint32_t f) {

@@ -1,7 +1,7 @@
 #pragma once
 // Included only by explicitly instrumented static guest partitions.
 #ifdef XBE_PORTABLE_GUEST
-#error "Guest diagnostics require a static title build (disable icall_feedback and checkpoints for portable ABI 2)"
+#error "Guest diagnostics require a static title build (disable icall_feedback and checkpoints for portable ABI 4)"
 #endif
 #include <cstdio>
 #include <cstdlib>

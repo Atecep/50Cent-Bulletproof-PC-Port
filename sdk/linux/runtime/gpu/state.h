@@ -176,6 +176,15 @@ enum class RasterDomain : uint32_t { Native, SquareOffset4 };
 constexpr uint32_t kSmoothingDefault = 0xFFFF0001;
 constexpr uint32_t kLogicOpOverride = 1u << 31;
 
+// vertex registers as the library's start leaves them: 0 0 0 1, colours 3 and 7 white, speculars 4 and 8 zero
+constexpr std::array<std::array<float, 4>, 16> UnsetAttributes() {
+    std::array<std::array<float, 4>, 16> a{};
+    for (auto& v : a) v = {0, 0, 0, 1};
+    a[3] = a[7] = {1, 1, 1, 1};
+    a[4] = a[8] = {0, 0, 0, 0};
+    return a;
+}
+
 struct State {
     std::array<uint32_t, 0x800> simple = [] {
         std::array<uint32_t, 0x800> methods{};
@@ -189,6 +198,7 @@ struct State {
     struct Stream {
         uint32_t vb = 0;  // guest D3DVertexBuffer
         uint32_t stride = 0;
+        uint32_t offset = 0;  // byte offset of its first vertex in the buffer (SetVertexShaderInput)
         uint32_t data = 0;  // resolved DMA address for recorded vertex arrays
         uint32_t type = 0;  // declaration type for an attribute bound directly
     };
@@ -210,6 +220,8 @@ struct State {
     uint32_t light_enable = 0;                         // bit per light
     float ss_offset_x = 0, ss_offset_y = 0;
     float zscale = 16777215.0f;  // depth buffer units per 1.0
+    // each register's last immediate value, read by draws whose streams leave the register out
+    std::array<std::array<float, 4>, 16> attr = UnsetAttributes();
     // The device's SuperSampleScale: render target pixels per pixel of the title's frame. A supersampling multisample
     // type (D3DMULTISAMPLE_*_SUPERSAMPLE_*) renders the back buffer this many times larger and filters it down at present,
     // so a vertex program's screen space positions are in those pixels while the title's surfaces, viewport, scissors
@@ -220,6 +232,7 @@ struct State {
     uint32_t backbuffer_multisample = 0;
     uint32_t world_anisotropy = 0;
     float draw_horizontal_scale = 1.0f;  // centred scale of a title's scoped overlay
+    bool draw_guest_screen = false;  // screen positions already use the original guest viewport
 
     // Not API state, and kept last: the render thread's recorder sends the plain data before it. A bit per 64 byte
     // block of this State, set by whoever writes the block, so the recorder compares only the blocks written since its
@@ -231,9 +244,13 @@ struct State {
     static constexpr size_t kBlock = 64, kDirtyWords = 12;
     struct Dirty {
         std::array<std::atomic<uint64_t>, kDirtyWords> words;
+        // Local to the worker's state. Copies and direct rendering use zero
+        // to request a full comparison instead of trusting a revision.
+        uint64_t vertexRevision = 0;
         Dirty() { All(); }
         Dirty(const Dirty&) { All(); }
         Dirty& operator=(const Dirty&) {
+            vertexRevision = 0;
             All();
             return *this;
         }

@@ -1,11 +1,75 @@
 #include "sdk/linux/runtime/app/app.h"
 #include "src/game/native_menu_state.h"
+#include "src/game/native_audio_settings.h"
+#include <sstream>
+#include "src/game/typography.h"
+#include <array>
 #include <map>
 #include <string>
 #include <cstdlib>
 #include <iostream>
 static void Check(bool yes,const char* why){if(!yes){std::cerr<<why<<'\n';std::exit(1);}}
+static void CheckAudioSettings() {
+    using namespace native_audio;
+    std::array<uint8_t, 0x34> profile{};
+    profile.fill(0x55);
+    const auto set = [&](Levels levels) {
+        std::memcpy(profile.data() + 0x15, levels.enabled.data(), 3);
+        std::memcpy(profile.data() + 0x18, levels.volume.data(), 12);
+    };
+    const Levels defaults{{95, 85, 95}, {1, 1, 1}};
+    const Levels custom{{68, 82, 93}, {1, 1, 0}};
+    Load({});
+    set(custom);
+    const auto original = profile;
+    Check(!Sync(profile.data(), 0, 0x27C78, 0) && profile == original, "legacy profile preserved");
+    Check(!Sync(profile.data(), 3, 0x5B2C6, 0x4200) && !saved, "opening Audio is not an edit");
+    Check(Sync(profile.data(), 3, 0x5B3D6, 0x4010), "capture mute and previous slider level");
+    toml::table table;
+    Save(table);
+    std::ostringstream text;
+    text << table;
+    Load(toml::parse(text.str()));
+    Check(saved == custom, "audio TOML round trip");
+    for (auto caller : {0x25A94, 0x27C78}) {
+        set(defaults);
+        Check(!Sync(profile.data(), 0, caller, 0) && profile == original,
+              "restore before startup and profile mixer apply");
+    }
+    set(defaults);
+    Check(Sync(profile.data(), 3, 0x25A94, 0) && saved == defaults, "native Default");
+    Save(table);
+    Load(table);
+    Check(saved == defaults, "Default survives restart");
+    table["native_audio"]["music"].as_table()->insert_or_assign("volume", 101);
+    Load(table);
+    Check(!saved, "invalid preferences leave guest profile in charge");
+}
+
 int main(){
+ CheckAudioSettings();
+ {
+    std::array<uint8_t, 0x48> header{};
+    const auto set = [&](size_t offset, uint32_t value) {
+        std::memcpy(header.data() + offset, &value, sizeof(value));
+    };
+    set(0x40, typography::IndexOffset);
+    set(0x44, 0x80);
+    set(0x30, 256 | (128 << 16));
+    const auto matches = [&](const char* name) {
+        std::memcpy(header.data(), name, std::strlen(name) + 1);
+        return typography::FontAtlas(header.data(), 256, 128);
+    };
+    Check(matches("XTF_0000menu_small") && matches("XTF_0000hudfont") && matches("XTF_0000subwayfont"),
+          "native font pages");
+    Check(!matches("XTF_0000buttons_Xbox") && !matches("XTF_0000icons") &&
+          !matches("XTF_0000menu_small_extra"), "reject sprites and name prefixes");
+    Check(!matches("XTF_0000pressStart"), "reject wrong atlas shape");
+    set(0x30, 128 | (256 << 16));
+    Check(typography::FontAtlas(header.data(),128,256), "title font");
+    set(0x40, 0);
+    Check(!typography::FontAtlas(header.data(),128,256), "reject unrelated backing data");
+ }
  for (auto mode : {app::Mode{2560,1080}, app::Mode{3440,1440}, app::Mode{5120,2160}}) {
   const auto wide = app::ResolutionForAspect(mode, "16:9");
   const auto classic = app::ResolutionForAspect(mode, "4:3");

@@ -46,7 +46,7 @@ Add-File compiler/xbe_recomp.exe "$buildPath/xbe_recomp.exe"
 foreach ($tool in 'clang.exe', 'lld-link.exe') {
     Add-File "compiler/$tool" "$LlvmBin/$tool"
 }
-$support = "$buildPath/Bulletproof_portable_support"
+$support = "$buildPath/Release/Bulletproof_portable_support"
 if ($referenceLink) {
     foreach ($library in 'msvcrt.lib', 'vcruntime.lib') {
         Add-File "compiler/lib/$library" "$MsvcLib/$library"
@@ -63,12 +63,13 @@ if ($referenceLink) {
 if (!$TitleConfig) { $TitleConfig = "$root/config/game.toml" }
 Add-File compiler/config/game.toml $TitleConfig
 Add-File compiler/xdk/5849/layout.toml "$root/sdk/xdk/5849/layout.toml"
-foreach ($header in 'cpu/x86_ops.h', 'cpu/x86_context.h', 'audio/apu_clock.h', 'app/portable_guest_abi.h') {
+foreach ($header in 'cpu/x86_ops.h', 'cpu/x86_context.h', 'audio/apu_clock.h', 'audio/apu_window.h', 'app/portable_guest_abi.h') {
     Add-File "compiler/include/$header" "$root/sdk/linux/runtime/$header"
 }
 foreach ($header in 'cmath', 'cstdint', 'cstring', 'limits', 'type_traits') {
     Add-File "compiler/freestanding/$header" "$root/sdk/runtime/cpu/freestanding/$header"
 }
+Add-File compiler/insn_hooks.inc "$buildPath/Bulletproof_portable_metadata/insn_hooks.inc"
 Add-File compiler/portable_guest_module.cc "$root/sdk/linux/runtime/app/portable_guest_module.cc"
 foreach ($file in 'guest.def', 'guest_hook_list.inc', 'guest_hook_defines.h') {
     Add-File "compiler/$file" "$support/$file"
