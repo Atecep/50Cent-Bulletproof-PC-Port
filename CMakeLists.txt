@@ -7,20 +7,7 @@ set(BULLETPROOF_PUBLIC_NAME "50 Cent: Bulletproof – PC Port")
 configure_file(src/common/bulletproof_metadata.h.in bulletproof_metadata.h @ONLY)
 set_property(SOURCE src/common/game_info.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/smaa/SMAA.hlsl")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/smaa/SMAA.hlsl" _SMAA_HEX HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _SMAA_BYTES "${_SMAA_HEX}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/smaa_hlsl.h"
-    "#pragma once\ninline constexpr unsigned char kSmaaReferenceHlslBytes[] = {${_SMAA_BYTES}0x00};\n")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/cas/ffx_a.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/cas/ffx_cas.h")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/cas/ffx_a.h" _CAS_A_HEX HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _CAS_A_BYTES "${_CAS_A_HEX}")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/cas/ffx_cas.h" _CAS_HEX HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _CAS_BYTES "${_CAS_HEX}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cas_hlsl.h"
-    "#pragma once\ninline constexpr unsigned char kFfxAHlslBytes[] = {${_CAS_A_BYTES}0x00};\ninline constexpr unsigned char kFfxCasHlslBytes[] = {${_CAS_BYTES}0x00};\n")
+include(sdk/linux/cmake/ShaderHeaders.cmake)
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/sdk/linux/runtime/gpu/vulkan.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 
 set(CMAKE_CXX_STANDARD 20)

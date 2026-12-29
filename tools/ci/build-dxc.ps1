@@ -54,13 +54,15 @@ foreach ($name in $files.Keys) {
 
 # Exercise the actual Windows Vulkan shader path, isolated beside the only candidate DLL.
 $runtime = "$root/sdk/linux/runtime"
+$shaderHeaders = "$Work/dxc-shader-headers"
+cmake "-DSHADER_HEADER_DIR=$shaderHeaders" -P "$root/sdk/linux/cmake/ShaderHeaders.cmake"
 $fixture = "$stage/bin/game-info.cpp"
 @'
 #include "app/app.h"
 namespace app { const GameInfo kGame{}; }
 '@ | Set-Content -Encoding ascii $fixture
 clang++.exe --target=x86_64-pc-windows-msvc -std=c++20 -fuse-ld=lld `
-    -DUNICODE -D_UNICODE -DXBE_VK_TARGET=1 -DXBE_HAVE_DXC=1 -I $runtime -I "$stage/include" `
+    -DUNICODE -D_UNICODE -DXBE_VK_TARGET=1 -DXBE_HAVE_DXC=1 -I $runtime -I $shaderHeaders -I "$stage/include" `
     "$root/tests/spirv_bindings.cpp" "$runtime/gpu/spirv.cpp" "$runtime/gpu/shaders.cpp" `
     "$runtime/app/userdata.cpp" $fixture -lole32 -o "$stage/bin/spirv_bindings_test.exe"
 & "$stage/bin/spirv_bindings_test.exe" "$Work/dxc-shader-test-cache"

@@ -38,6 +38,7 @@ sdk/linux/LICENSE
 sdk/linux/README.md
 sdk/linux/THIRD_PARTY.txt
 sdk/linux/cmake/GuestBridge.cmake
+sdk/linux/cmake/ShaderHeaders.cmake
 sdk/linux/cmake/StageCompiler.cmake
 sdk/linux/cmake/XbeRecomp.cmake
 sdk/linux/cmake/windows_guest/ucrt-heap.def
